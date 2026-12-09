@@ -119,6 +119,24 @@ body {
   font-size: 13.5px;
 }
 
+.break-unblocked-banner {
+  background: var(--accent-emerald-soft);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.break-unblocked-banner p {
+  margin: 0;
+  color: #a7f3d0;
+  font-size: 13px;
+}
+
 .status-msg {
   background: var(--accent-emerald-soft);
   border: 1px solid rgba(16, 185, 129, 0.35);

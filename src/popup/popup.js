@@ -1,8 +1,11 @@
 import { checkGeminiNanoStatus, downloadGeminiNano } from '../classifier/local-ai.js';
-import { getActiveTasks } from '../core/session.js';
+import { POMODORO_PRESETS, buildPomodoroPhases } from '../core/pomodoro.js';
+import { getActivePhase, getActiveTasks, isBreakPhase } from '../core/session.js';
 
 let currentState = null;
+let selectedMode = 'single';
 let selectedMinutes = 25;
+let defaultsInitialized = false;
 let countdownTimerId = null;
 
 const els = {
@@ -19,14 +22,28 @@ const els = {
   preTaskForm: document.getElementById('pre-task-form'),
   preTaskInput: document.getElementById('pre-task-input'),
   preTaskList: document.getElementById('pre-task-list'),
+  modeSwitch: document.getElementById('mode-switch'),
+  singleConfigPanel: document.getElementById('single-config-panel'),
+  pomodoroConfigPanel: document.getElementById('pomodoro-config-panel'),
   durationPresets: document.getElementById('duration-presets'),
   customMinutesInput: document.getElementById('custom-minutes-input'),
+  pomodoroPresets: document.getElementById('pomodoro-presets'),
+  pomoWorkInput: document.getElementById('pomo-work-input'),
+  pomoShortInput: document.getElementById('pomo-short-input'),
+  pomoCyclesInput: document.getElementById('pomo-cycles-input'),
+  pomoLongInput: document.getElementById('pomo-long-input'),
+  pomoSummaryText: document.getElementById('pomo-summary-text'),
   startSessionBtn: document.getElementById('start-session-btn'),
 
   activeView: document.getElementById('active-session-view'),
+  timerCard: document.getElementById('timer-card'),
+  phasePill: document.getElementById('phase-pill'),
   sessionCounts: document.getElementById('session-counts'),
   countdownDisplay: document.getElementById('countdown-display'),
   sessionProgressBar: document.getElementById('session-progress-bar'),
+  pomodoroCycleDots: document.getElementById('pomodoro-cycle-dots'),
+  breakBanner: document.getElementById('break-banner'),
+  skipBreakBtn: document.getElementById('skip-break-btn'),
   sessionTaskProgress: document.getElementById('session-task-progress'),
   activeTaskForm: document.getElementById('active-task-form'),
   activeTaskInput: document.getElementById('active-task-input'),
@@ -201,11 +218,78 @@ async function renderAiStatusBar(settings) {
   }
 }
 
+function getPomodoroConfigFromInputs() {
+  return {
+    workMinutes: Number(els.pomoWorkInput.value),
+    shortBreakMinutes: Number(els.pomoShortInput.value),
+    cycles: Number(els.pomoCyclesInput.value),
+    longBreakMinutes: Number(els.pomoLongInput.value),
+    longBreakInterval: currentState?.settings?.pomodoroLongBreakInterval ?? 4
+  };
+}
+
+function updateModeUi() {
+  for (const btn of els.modeSwitch.querySelectorAll('.mode-btn')) {
+    btn.classList.toggle('active', btn.dataset.mode === selectedMode);
+  }
+  els.singleConfigPanel.classList.toggle('hidden', selectedMode !== 'single');
+  els.pomodoroConfigPanel.classList.toggle('hidden', selectedMode !== 'pomodoro');
+}
+
+function updatePomodoroSummary() {
+  try {
+    const schedule = buildPomodoroPhases(getPomodoroConfigFromInputs(), 0);
+    const breakCount = Math.max(0, schedule.config.cycles - 1);
+    els.pomoSummaryText.textContent = breakCount > 0
+      ? `${schedule.config.cycles} focus rounds (${schedule.totalFocusMinutes}m focus) • ${breakCount} break${breakCount === 1 ? '' : 's'} (${schedule.totalBreakMinutes}m unblocked)`
+      : `1 focus round (${schedule.totalFocusMinutes}m focus)`;
+  } catch (err) {
+    els.pomoSummaryText.textContent = err.message;
+  }
+}
+
+function renderCycleDots(session, activePhase) {
+  if (!session || session.mode !== 'pomodoro' || !session.pomodoroConfig) {
+    els.pomodoroCycleDots.classList.add('hidden');
+    els.pomodoroCycleDots.replaceChildren();
+    return;
+  }
+
+  els.pomodoroCycleDots.classList.remove('hidden');
+  els.pomodoroCycleDots.replaceChildren();
+  const totalCycles = session.pomodoroConfig.cycles;
+  const onBreak = isBreakPhase(activePhase);
+
+  for (let c = 1; c <= totalCycles; c++) {
+    const dot = document.createElement('span');
+    dot.className = 'cycle-dot';
+    if (activePhase) {
+      if (c < activePhase.cycle || (onBreak && c === activePhase.cycle)) {
+        dot.classList.add('done');
+      } else if (c === activePhase.cycle && !onBreak) {
+        dot.classList.add('active-focus');
+      } else if (onBreak && c === activePhase.cycle + 1) {
+        dot.classList.add('active-break');
+      }
+    }
+    dot.title = `Round ${c}/${totalCycles}`;
+    els.pomodoroCycleDots.appendChild(dot);
+  }
+}
+
 function updateCountdownTick() {
   const session = currentState?.session;
   if (!session || session.status !== 'active') return;
   const now = Date.now();
-  const remaining = session.endsAt - now;
+  const phase = getActivePhase(session, now);
+  if (!phase) {
+    clearInterval(countdownTimerId);
+    countdownTimerId = null;
+    refreshState();
+    return;
+  }
+
+  const remaining = phase.endsAt - now;
   if (remaining <= 0) {
     clearInterval(countdownTimerId);
     countdownTimerId = null;
@@ -214,7 +298,7 @@ function updateCountdownTick() {
   }
 
   els.countdownDisplay.textContent = formatClock(remaining);
-  const totalMs = Math.max(1, session.endsAt - session.startedAt);
+  const totalMs = Math.max(1, phase.endsAt - phase.startsAt);
   const pct = Math.min(100, Math.max(0, ((totalMs - remaining) / totalMs) * 100));
   els.sessionProgressBar.style.width = `${pct.toFixed(1)}%`;
 }
@@ -223,12 +307,44 @@ function render() {
   if (!currentState) return;
   const { session, tasks, effectiveStreak, recentDays, recentDecisions, settings } = currentState;
 
+  if (!defaultsInitialized && settings) {
+    defaultsInitialized = true;
+    selectedMode = settings.defaultMode === 'pomodoro' ? 'pomodoro' : 'single';
+    els.pomoWorkInput.value = String(settings.pomodoroWorkMinutes ?? 25);
+    els.pomoShortInput.value = String(settings.pomodoroShortBreakMinutes ?? 5);
+    els.pomoCyclesInput.value = String(settings.pomodoroCycles ?? 4);
+    els.pomoLongInput.value = String(settings.pomodoroLongBreakMinutes ?? 15);
+    updateModeUi();
+    updatePomodoroSummary();
+  }
+
   renderStreak(effectiveStreak, recentDays);
   renderAiStatusBar(settings);
 
   if (session && session.status === 'active' && Date.now() < session.endsAt) {
     els.preView.classList.add('hidden');
     els.activeView.classList.remove('hidden');
+
+    const phase = getActivePhase(session, Date.now());
+    const onBreak = isBreakPhase(phase);
+
+    els.timerCard.classList.toggle('break-mode', onBreak);
+    els.breakBanner.classList.toggle('hidden', !onBreak);
+
+    if (onBreak) {
+      els.phasePill.className = 'pill pill-allow';
+      els.phasePill.textContent = phase.type === 'long_break'
+        ? 'Long Break • Unblocked'
+        : 'Break • Sites Unblocked';
+    } else if (session.mode === 'pomodoro' && phase) {
+      els.phasePill.className = 'pill pill-indigo';
+      els.phasePill.textContent = `Focus • Round ${phase.cycle}/${phase.totalCycles}`;
+    } else {
+      els.phasePill.className = 'pill pill-indigo';
+      els.phasePill.textContent = 'Focus Active';
+    }
+
+    renderCycleDots(session, phase);
 
     const doneCount = tasks.filter((t) => t.completed).length;
     els.sessionTaskProgress.textContent = `${doneCount}/${tasks.length} done`;
@@ -254,6 +370,8 @@ function render() {
     els.taskGateNotice.classList.toggle('hidden', activeTasks.length > 0);
     els.startSessionBtn.disabled = activeTasks.length === 0;
 
+    updateModeUi();
+    updatePomodoroSummary();
     renderTaskList(els.preTaskList, tasks);
   }
 }
@@ -335,15 +453,62 @@ els.customMinutesInput.addEventListener('input', () => {
   }
 });
 
+els.modeSwitch.addEventListener('click', (e) => {
+  const btn = e.target.closest('.mode-btn');
+  if (!btn) return;
+  selectedMode = btn.dataset.mode === 'pomodoro' ? 'pomodoro' : 'single';
+  updateModeUi();
+});
+
+els.pomodoroPresets.addEventListener('click', (e) => {
+  const btn = e.target.closest('.preset-btn');
+  if (!btn) return;
+  const preset = POMODORO_PRESETS[btn.dataset.pomo];
+  if (!preset) return;
+  els.pomoWorkInput.value = String(preset.workMinutes);
+  els.pomoShortInput.value = String(preset.shortBreakMinutes);
+  els.pomoCyclesInput.value = String(preset.cycles);
+  els.pomoLongInput.value = String(preset.longBreakMinutes);
+  for (const b of els.pomodoroPresets.querySelectorAll('.preset-btn')) {
+    b.classList.toggle('active', b === btn);
+  }
+  updatePomodoroSummary();
+});
+
+for (const input of [els.pomoWorkInput, els.pomoShortInput, els.pomoCyclesInput, els.pomoLongInput]) {
+  input.addEventListener('input', () => {
+    for (const b of els.pomodoroPresets.querySelectorAll('.preset-btn')) {
+      b.classList.remove('active');
+    }
+    updatePomodoroSummary();
+  });
+}
+
 els.startSessionBtn.addEventListener('click', async () => {
   try {
     showError('');
     els.startSessionBtn.disabled = true;
-    currentState = await sendAction('START_SESSION', { durationMinutes: selectedMinutes });
+    const payload = selectedMode === 'pomodoro'
+      ? { mode: 'pomodoro', pomodoroConfig: getPomodoroConfigFromInputs() }
+      : { mode: 'single', durationMinutes: selectedMinutes };
+    currentState = await sendAction('START_SESSION', payload);
     render();
   } catch (err) {
     showError(err.message);
     render();
+  }
+});
+
+els.skipBreakBtn.addEventListener('click', async () => {
+  try {
+    showError('');
+    els.skipBreakBtn.disabled = true;
+    currentState = await sendAction('SKIP_BREAK');
+    render();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    els.skipBreakBtn.disabled = false;
   }
 });
 

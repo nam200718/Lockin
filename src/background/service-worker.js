@@ -3,8 +3,12 @@ import {
   canStartSession,
   completeSession,
   createSession,
-  getRemainingMs,
+  getActivePhase,
+  getPhaseRemainingMs,
+  isBlockingEnforced,
+  isBreakPhase,
   isSessionActive,
+  skipCurrentBreak,
   stopSessionEarly
 } from '../core/session.js';
 import {
@@ -48,34 +52,64 @@ async function updateBadge(session, now = Date.now()) {
     await chrome.action.setBadgeText({ text: '' });
     return;
   }
-  const mins = Math.max(1, Math.ceil(getRemainingMs(session, now) / 60_000));
-  await chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
-  await chrome.action.setBadgeText({ text: `${mins}m` });
+  const phase = getActivePhase(session, now);
+  const mins = Math.max(1, Math.ceil(getPhaseRemainingMs(session, now) / 60_000));
+  if (isBreakPhase(phase)) {
+    await chrome.action.setBadgeBackgroundColor({ color: '#10b981' });
+    await chrome.action.setBadgeText({ text: `B${mins}m` });
+  } else {
+    await chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
+    await chrome.action.setBadgeText({ text: `${mins}m` });
+  }
 }
 
-async function syncAlarmsForSession(session) {
+async function syncAlarmsForSession(session, now = Date.now()) {
   await chrome.alarms.clear(ALARMS.SESSION_END);
+  await chrome.alarms.clear(ALARMS.PHASE_CHANGE);
   await chrome.alarms.clear(ALARMS.BADGE_TICK);
-  if (session && isSessionActive(session)) {
+  if (session && isSessionActive(session, now)) {
     await chrome.alarms.create(ALARMS.SESSION_END, { when: session.endsAt });
     await chrome.alarms.create(ALARMS.BADGE_TICK, { periodInMinutes: 1 });
+    const phase = getActivePhase(session, now);
+    if (phase && phase.endsAt < session.endsAt) {
+      await chrome.alarms.create(ALARMS.PHASE_CHANGE, { when: phase.endsAt });
+    }
+  }
+}
+
+async function notifyUser(id, title, message) {
+  try {
+    await chrome.notifications.create(id, {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icons/icon-128.png'),
+      title,
+      message
+    });
+  } catch {
+    // Ignore notification permission edge cases
   }
 }
 
 /**
- * Checks whether an active session has expired; if so, completes it and awards streak credit.
+ * Synchronizes active session lifecycle: handles completion + streak credit on expiry,
+ * as well as Pomodoro phase transitions (Focus <-> Break temporary unblocking).
  */
-async function checkSessionExpiry(now = Date.now()) {
+async function syncSessionLifecycle(now = Date.now()) {
   const state = await getAllState();
   const { session, tasks, streak } = state;
 
-  if (session && session.status === 'active' && now >= session.endsAt) {
+  if (!session || session.status !== 'active') {
+    return state;
+  }
+
+  if (now >= session.endsAt) {
     const completed = completeSession(session, now);
     const completedTasksCount = tasks.filter((t) => t.completed).length;
+    const focusMins = session.focusMinutes ?? session.durationMinutes;
     const nextStreak = recordCompletedSession(
       streak,
       {
-        durationMinutes: session.durationMinutes,
+        durationMinutes: focusMins,
         tasksCompleted: completedTasksCount
       },
       now
@@ -83,23 +117,51 @@ async function checkSessionExpiry(now = Date.now()) {
 
     await saveSession(completed);
     await saveStreak(nextStreak);
-    await syncAlarmsForSession(null);
+    await syncAlarmsForSession(null, now);
     await updateBadge(null, now);
     lastEvaluatedKeyByTab.clear();
 
     const effective = getEffectiveStreak(nextStreak, now);
-    try {
-      await chrome.notifications.create(`focus-complete-${completed.id}`, {
-        type: 'basic',
-        iconUrl: chrome.runtime.getURL('icons/icon-128.png'),
-        title: 'Focus Session Complete!',
-        message: `You stayed focused for ${session.durationMinutes} min. Current streak: ${effective.currentStreak} day${effective.currentStreak === 1 ? '' : 's'}!`
-      });
-    } catch {
-      // Ignore notification permission edge cases
-    }
+    const roundsMsg = session.mode === 'pomodoro' && session.pomodoroConfig
+      ? `Completed all ${session.pomodoroConfig.cycles} Pomodoro rounds (${focusMins}m focus).`
+      : `You stayed focused for ${focusMins} min.`;
+    await notifyUser(
+      `focus-complete-${completed.id}`,
+      'Focus Session Complete!',
+      `${roundsMsg} Current streak: ${effective.currentStreak} day${effective.currentStreak === 1 ? '' : 's'}!`
+    );
 
     return { ...state, session: completed, streak: nextStreak };
+  }
+
+  const phase = getActivePhase(session, now);
+  if (phase && phase.index !== session.lastNotifiedPhaseIndex) {
+    const updatedSession = {
+      ...session,
+      lastNotifiedPhaseIndex: phase.index
+    };
+    await saveSession(updatedSession);
+    await syncAlarmsForSession(updatedSession, now);
+    await updateBadge(updatedSession, now);
+    lastEvaluatedKeyByTab.clear();
+
+    if (isBreakPhase(phase)) {
+      const breakLabel = phase.type === 'long_break' ? 'Long Break' : 'Short Break';
+      await notifyUser(
+        `pomodoro-phase-${session.id}-${phase.index}`,
+        `Pomodoro ${breakLabel} — Sites Unblocked!`,
+        `Take a ${phase.durationMinutes} min break. Blocking resumes automatically for Round ${phase.cycle + 1}/${phase.totalCycles}.`
+      );
+    } else if (phase.type === 'focus') {
+      await notifyUser(
+        `pomodoro-phase-${session.id}-${phase.index}`,
+        'Break Over — Back to Focus!',
+        `Round ${phase.cycle}/${phase.totalCycles} (${phase.durationMinutes} min) started. Distracting sites are blocked again.`
+      );
+      await evaluateAllOpenTabs();
+    }
+
+    return { ...state, session: updatedSession };
   }
 
   return state;
@@ -133,9 +195,9 @@ async function evaluateTab(tab, options = {}) {
   if (!tab || typeof tab.id !== 'number' || !tab.url) return;
   if (isSystemOrInternalUrl(tab.url)) return;
 
-  const state = await checkSessionExpiry();
-  const { session, tasks, settings } = state;
-  if (!isSessionActive(session)) return;
+  const state = await syncSessionLifecycle();
+  const { session, settings } = state;
+  if (!isBlockingEnforced(session)) return;
 
   const hostname = normalizeHostname(tab.url);
   if (!hostname) return;
@@ -187,9 +249,9 @@ async function evaluateTab(tab, options = {}) {
       }
     }
 
-    // Re-check session is still active after async metadata read
+    // Re-check blocking is still enforced after async metadata read
     const freshState = await getAllState();
-    if (!isSessionActive(freshState.session)) return;
+    if (!isBlockingEnforced(freshState.session)) return;
 
     const decision = await pipeline.classifyPage(pageContext, {
       tasks: freshState.tasks,
@@ -250,14 +312,17 @@ async function evaluateAllOpenTabs() {
 
 async function buildUiPayload() {
   const now = Date.now();
-  const state = await checkSessionExpiry(now);
+  const state = await syncSessionLifecycle(now);
   const aiNano = await checkGeminiNanoStatus();
   const effectiveStreak = getEffectiveStreak(state.streak, now);
   const recentDays = getRecentDaysActivity(state.streak, 7, now);
   const history14Days = getRecentDaysActivity(state.streak, 14, now);
+  const activeSession = isSessionActive(state.session, now) ? state.session : null;
 
   return {
-    session: isSessionActive(state.session, now) ? state.session : null,
+    session: activeSession,
+    activePhase: activeSession ? getActivePhase(activeSession, now) : null,
+    blockingEnforced: isBlockingEnforced(activeSession, now),
     lastSession: state.session,
     tasks: state.tasks,
     streak: state.streak,
@@ -274,7 +339,7 @@ async function buildUiPayload() {
 // --- Chrome Event Listeners ---
 
 chrome.runtime.onInstalled.addListener(async () => {
-  const state = await checkSessionExpiry();
+  const state = await syncSessionLifecycle();
   if (isSessionActive(state.session)) {
     await syncAlarmsForSession(state.session);
     await updateBadge(state.session);
@@ -284,7 +349,7 @@ chrome.runtime.onInstalled.addListener(async () => {
 });
 
 chrome.runtime.onStartup.addListener(async () => {
-  const state = await checkSessionExpiry();
+  const state = await syncSessionLifecycle();
   if (isSessionActive(state.session)) {
     await syncAlarmsForSession(state.session);
     await updateBadge(state.session);
@@ -294,8 +359,12 @@ chrome.runtime.onStartup.addListener(async () => {
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name === ALARMS.SESSION_END || alarm.name === ALARMS.BADGE_TICK) {
-    const state = await checkSessionExpiry();
+  if (
+    alarm.name === ALARMS.SESSION_END ||
+    alarm.name === ALARMS.PHASE_CHANGE ||
+    alarm.name === ALARMS.BADGE_TICK
+  ) {
+    const state = await syncSessionLifecycle();
     await updateBadge(state.session);
   }
 });
@@ -394,7 +463,7 @@ async function handleMessage(message) {
 
     case 'START_SESSION': {
       const now = Date.now();
-      const state = await checkSessionExpiry(now);
+      const state = await syncSessionLifecycle(now);
       if (isSessionActive(state.session, now)) {
         throw new Error('A focus session is already active.');
       }
@@ -406,13 +475,15 @@ async function handleMessage(message) {
 
       const newSession = createSession({
         tasks: state.tasks,
+        mode: payload.mode || 'single',
         durationMinutes: payload.durationMinutes,
+        pomodoroConfig: payload.pomodoroConfig,
         now
       });
 
       await clearRecentDecisions();
       await saveSession(newSession);
-      await syncAlarmsForSession(newSession);
+      await syncAlarmsForSession(newSession, now);
       await updateBadge(newSession, now);
       pipeline.clearCache();
       lastEvaluatedKeyByTab.clear();
@@ -423,9 +494,26 @@ async function handleMessage(message) {
       return await buildUiPayload();
     }
 
+    case 'SKIP_BREAK': {
+      const now = Date.now();
+      const state = await syncSessionLifecycle(now);
+      if (!isSessionActive(state.session, now)) {
+        throw new Error('No active session.');
+      }
+
+      const updatedSession = skipCurrentBreak(state.session, now);
+      await saveSession(updatedSession);
+      await syncAlarmsForSession(updatedSession, now);
+      await updateBadge(updatedSession, now);
+      lastEvaluatedKeyByTab.clear();
+
+      await evaluateAllOpenTabs();
+      return await buildUiPayload();
+    }
+
     case 'STOP_SESSION_EARLY': {
       const now = Date.now();
-      const state = await checkSessionExpiry(now);
+      const state = await syncSessionLifecycle(now);
       if (!isSessionActive(state.session, now)) {
         throw new Error('No active focus session to stop.');
       }
@@ -439,7 +527,7 @@ async function handleMessage(message) {
 
       await saveSession(stopped);
       await saveStreak(nextStreak);
-      await syncAlarmsForSession(null);
+      await syncAlarmsForSession(null, now);
       await updateBadge(null, now);
       lastEvaluatedKeyByTab.clear();
 
@@ -447,7 +535,7 @@ async function handleMessage(message) {
     }
 
     case 'ALLOW_SITE_FOR_SESSION': {
-      const state = await checkSessionExpiry();
+      const state = await syncSessionLifecycle();
       if (!isSessionActive(state.session)) {
         throw new Error('No active focus session.');
       }

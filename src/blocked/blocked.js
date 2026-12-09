@@ -1,5 +1,5 @@
 import { normalizeHostname } from '../classifier/domain-rules.js';
-import { getActiveTasks } from '../core/session.js';
+import { getActivePhase, getActiveTasks, isBreakPhase } from '../core/session.js';
 
 const params = new URLSearchParams(window.location.search);
 const targetUrl = params.get('url') || '';
@@ -27,6 +27,8 @@ const els = {
   activeTasksList: document.getElementById('active-tasks-list'),
   backToWorkBtn: document.getElementById('back-to-work-btn'),
   falsePositiveBtn: document.getElementById('false-positive-btn'),
+  breakUnblockedBanner: document.getElementById('break-unblocked-banner'),
+  openSiteBreakBtn: document.getElementById('open-site-break-btn'),
   statusMsg: document.getElementById('status-msg')
 };
 
@@ -38,6 +40,7 @@ els.blockedEngine.textContent = ENGINE_LABELS[engine] || `${engine} ($0 Cloud Co
 els.blockedCategory.textContent = category;
 
 let activeSession = null;
+let refreshingState = false;
 
 function formatClock(ms) {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -46,17 +49,55 @@ function formatClock(ms) {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+async function refreshSessionState() {
+  if (refreshingState) return;
+  refreshingState = true;
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
+    if (res?.ok) {
+      activeSession = res.data.session;
+    }
+  } finally {
+    refreshingState = false;
+  }
+}
+
 function updateCountdown() {
   if (!activeSession || activeSession.status !== 'active') {
+    els.countdownPill.className = 'pill pill-indigo';
     els.countdownPill.textContent = 'Session ended';
+    els.breakUnblockedBanner.classList.add('hidden');
     return;
   }
-  const rem = activeSession.endsAt - Date.now();
-  if (rem <= 0) {
+  const now = Date.now();
+  const phase = getActivePhase(activeSession, now);
+  if (!phase) {
     els.countdownPill.textContent = 'Session complete!';
+    els.breakUnblockedBanner.classList.add('hidden');
+    refreshSessionState();
     return;
   }
-  els.countdownPill.textContent = `${formatClock(rem)} remaining`;
+
+  const rem = phase.endsAt - now;
+  if (rem <= 0) {
+    refreshSessionState();
+    return;
+  }
+
+  if (isBreakPhase(phase)) {
+    els.countdownPill.className = 'pill pill-allow';
+    els.countdownPill.textContent = `Break Active • Sites Unblocked (${formatClock(rem)})`;
+    els.breakUnblockedBanner.classList.toggle('hidden', !targetUrl);
+  } else {
+    els.countdownPill.className = 'pill pill-indigo';
+    els.breakUnblockedBanner.classList.add('hidden');
+    if (activeSession.mode === 'pomodoro') {
+      const suffix = phase.cycle < phase.totalCycles ? 'until break' : 'until finish';
+      els.countdownPill.textContent = `Round ${phase.cycle}/${phase.totalCycles} • ${formatClock(rem)} ${suffix}`;
+    } else {
+      els.countdownPill.textContent = `${formatClock(rem)} remaining`;
+    }
+  }
 }
 
 async function init() {
@@ -118,6 +159,12 @@ els.falsePositiveBtn.addEventListener('click', async () => {
     els.falsePositiveBtn.disabled = false;
     els.statusMsg.textContent = err.message;
     els.statusMsg.classList.remove('hidden');
+  }
+});
+
+els.openSiteBreakBtn.addEventListener('click', () => {
+  if (targetUrl) {
+    window.location.href = targetUrl;
   }
 });
 

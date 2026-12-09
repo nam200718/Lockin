@@ -10,6 +10,10 @@ Lockin is a Manifest V3 Chrome extension that dynamically blocks distracting web
   - **Tier 2 (On-Device Local LLM)**:
     - **Chrome Built-in AI (Gemini Nano)** via the `LanguageModel` Prompt API (runs locally inside Chrome for $0).
     - **Optional Local Ollama** (`http://localhost:11434`) fallback if you prefer running local models like `llama3.2:1b`.
+- **Pomodoro Mode (Temporary Unblock on Scheduled Breaks)**:
+  - Choose between **Single Focus** or **Pomodoro** (configurable focus minutes, short/long break minutes, and rounds, plus presets like `25/5 × 4`).
+  - Website blocking **temporarily unblocks automatically** during scheduled Pomodoro breaks and **automatically re-engages** (scanning open tabs) when the next focus round begins.
+  - You can end a break early to resume focus immediately, but you cannot snooze, pause, or trigger breaks early during focus time.
 - **Mandatory Pre-Session To-Do List**:
   - You must define at least **1 active To-Do task** before the **Start Focus Session** button unlocks. Your tasks also guide the local AI classifier.
 - **No Snooze — Emergency Complete Stop Only**:

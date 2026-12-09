@@ -15,6 +15,11 @@ const els = {
   ollamaTestResult: document.getElementById('ollama-test-result'),
 
   strictnessSelect: document.getElementById('strictness-select'),
+  defaultModeSelect: document.getElementById('default-mode-select'),
+  defaultPomoCycles: document.getElementById('default-pomo-cycles'),
+  defaultPomoWork: document.getElementById('default-pomo-work'),
+  defaultPomoShort: document.getElementById('default-pomo-short'),
+  defaultPomoLong: document.getElementById('default-pomo-long'),
   saveAiSettingsBtn: document.getElementById('save-ai-settings-btn'),
 
   statCurrentStreak: document.getElementById('stat-current-streak'),
@@ -115,6 +120,11 @@ function renderSettings(settings) {
   els.ollamaUrlInput.value = settings.ollamaUrl || 'http://localhost:11434';
   els.ollamaModelInput.value = settings.ollamaModel || 'llama3.2:1b';
   els.strictnessSelect.value = settings.strictness || 'balanced';
+  els.defaultModeSelect.value = settings.defaultMode === 'pomodoro' ? 'pomodoro' : 'single';
+  els.defaultPomoCycles.value = String(settings.pomodoroCycles ?? 4);
+  els.defaultPomoWork.value = String(settings.pomodoroWorkMinutes ?? 25);
+  els.defaultPomoShort.value = String(settings.pomodoroShortBreakMinutes ?? 5);
+  els.defaultPomoLong.value = String(settings.pomodoroLongBreakMinutes ?? 15);
   els.alwaysAllowTextarea.value = (settings.alwaysAllowDomains || []).join('\n');
   els.alwaysBlockTextarea.value = (settings.alwaysBlockDomains || []).join('\n');
 }
@@ -166,10 +176,15 @@ els.saveAiSettingsBtn.addEventListener('click', async () => {
     ollamaEnabled: els.ollamaEnabledCheckbox.checked,
     ollamaUrl: els.ollamaUrlInput.value.trim() || 'http://localhost:11434',
     ollamaModel: els.ollamaModelInput.value.trim() || 'llama3.2:1b',
-    strictness: els.strictnessSelect.value
+    strictness: els.strictnessSelect.value,
+    defaultMode: els.defaultModeSelect.value === 'pomodoro' ? 'pomodoro' : 'single',
+    pomodoroCycles: Math.max(1, Math.min(8, Math.round(Number(els.defaultPomoCycles.value) || 4))),
+    pomodoroWorkMinutes: Math.max(5, Math.min(90, Math.round(Number(els.defaultPomoWork.value) || 25))),
+    pomodoroShortBreakMinutes: Math.max(1, Math.min(30, Math.round(Number(els.defaultPomoShort.value) || 5))),
+    pomodoroLongBreakMinutes: Math.max(5, Math.min(60, Math.round(Number(els.defaultPomoLong.value) || 15)))
   });
   renderSettings(state.settings);
-  showSavedToast('AI Settings Saved');
+  showSavedToast('Settings Saved');
 });
 
 els.saveRulesBtn.addEventListener('click', async () => {

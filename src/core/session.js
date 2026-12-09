@@ -3,6 +3,22 @@ import {
   MAX_DURATION_MINUTES,
   MIN_DURATION_MINUTES
 } from './constants.js';
+import {
+  buildPomodoroPhases,
+  getActivePhase,
+  getPhaseRemainingMs,
+  isBlockingEnforced,
+  isBreakPhase,
+  skipCurrentBreak
+} from './pomodoro.js';
+
+export {
+  getActivePhase,
+  getPhaseRemainingMs,
+  isBlockingEnforced,
+  isBreakPhase,
+  skipCurrentBreak
+};
 
 /**
  * Returns tasks that are not yet completed.
@@ -49,29 +65,73 @@ export function normalizeDuration(durationMinutes) {
 }
 
 /**
- * Creates a new active focus session object.
+ * Creates a new active focus session object ('single' or 'pomodoro').
  * Deliberately provides NO snooze or pause state.
- * @param {{ tasks: Array, durationMinutes?: number, now?: number }} params
+ * @param {{ tasks: Array, mode?: 'single'|'pomodoro', durationMinutes?: number, pomodoroConfig?: object, now?: number }} params
  */
-export function createSession({ tasks, durationMinutes = DEFAULT_DURATION_MINUTES, now = Date.now() }) {
+export function createSession({
+  tasks,
+  mode = 'single',
+  durationMinutes = DEFAULT_DURATION_MINUTES,
+  pomodoroConfig,
+  now = Date.now()
+}) {
   const check = canStartSession(tasks);
   if (!check.ok) {
     throw new Error(check.reason);
   }
 
-  const validMinutes = normalizeDuration(durationMinutes);
   const activeTasks = getActiveTasks(tasks);
-
-  return {
+  const baseFields = {
     id: `sess_${now}_${Math.random().toString(36).slice(2, 8)}`,
     status: 'active',
     startedAt: now,
-    endsAt: now + validMinutes * 60_000,
-    durationMinutes: validMinutes,
     taskSnapshot: activeTasks.map((t) => ({ id: t.id, text: String(t.text).trim() })),
     sessionAllowedDomains: [],
     blockedCount: 0,
-    allowedCount: 0
+    allowedCount: 0,
+    lastNotifiedPhaseIndex: 0
+  };
+
+  if (mode === 'pomodoro') {
+    const schedule = buildPomodoroPhases(pomodoroConfig, now);
+    return {
+      ...baseFields,
+      mode: 'pomodoro',
+      pomodoroConfig: schedule.config,
+      phases: schedule.phases,
+      endsAt: schedule.endsAt,
+      durationMinutes: schedule.totalFocusMinutes,
+      focusMinutes: schedule.totalFocusMinutes,
+      totalDurationMinutes: schedule.totalMinutes
+    };
+  }
+
+  if (mode !== 'single') {
+    throw new Error(`Unsupported session mode: ${mode}`);
+  }
+
+  const validMinutes = normalizeDuration(durationMinutes);
+  const endsAt = now + validMinutes * 60_000;
+
+  return {
+    ...baseFields,
+    mode: 'single',
+    phases: [
+      {
+        index: 0,
+        type: 'focus',
+        cycle: 1,
+        totalCycles: 1,
+        durationMinutes: validMinutes,
+        startsAt: now,
+        endsAt
+      }
+    ],
+    endsAt,
+    durationMinutes: validMinutes,
+    focusMinutes: validMinutes,
+    totalDurationMinutes: validMinutes
   };
 }
 

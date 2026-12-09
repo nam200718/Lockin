@@ -13,6 +13,7 @@ export const STORAGE_KEYS = Object.freeze({
 
 export const ALARMS = Object.freeze({
   SESSION_END: 'focus-session-end',
+  PHASE_CHANGE: 'focus-phase-change',
   BADGE_TICK: 'focus-badge-tick'
 });
 
@@ -31,5 +32,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   ollamaUrl: 'http://localhost:11434',
   ollamaModel: 'llama3.2:1b',
   alwaysAllowDomains: [],
-  alwaysBlockDomains: []
+  alwaysBlockDomains: [],
+  defaultMode: 'single', // 'single' | 'pomodoro'
+  pomodoroWorkMinutes: 25,
+  pomodoroShortBreakMinutes: 5,
+  pomodoroLongBreakMinutes: 15,
+  pomodoroCycles: 4,
+  pomodoroLongBreakInterval: 4
 });
