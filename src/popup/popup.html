@@ -12,178 +12,179 @@
     <header class="popup-header">
       <div class="brand">
         <img src="../../icons/icon-32.png" alt="Lockin" class="brand-icon">
-        <div>
-          <h1 class="brand-title">Lockin</h1>
-          <p class="brand-sub">$0 Cloud Bill • Local AI</p>
-        </div>
+        <h1 class="brand-title">Lockin</h1>
       </div>
       <div class="header-actions">
-        <span id="header-streak-pill" class="pill pill-amber" title="Daily Focus Streak">0d streak</span>
-        <button id="open-options-btn" class="icon-btn" type="button" title="Settings & Analytics">⚙</button>
+        <span id="header-streak-pill" class="header-streak tabular">0d streak</span>
+        <button id="open-options-btn" class="icon-btn" type="button" title="Settings" aria-label="Settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.44 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
       </div>
     </header>
 
     <div id="ai-status-bar" class="ai-bar">
-      <div class="ai-bar-left">
-        <span class="ai-dot" id="ai-dot"></span>
-        <span id="ai-status-text">Checking local AI...</span>
-      </div>
-      <button id="enable-nano-btn" class="btn-mini hidden" type="button">Enable Gemini Nano</button>
+      <span id="ai-status-text" class="ai-status-text">Local classifier</span>
+      <button id="enable-nano-btn" class="btn-link hidden" type="button">Enable Gemini Nano</button>
     </div>
 
     <div id="error-banner" class="error-banner hidden" role="alert"></div>
 
     <!-- PRE-SESSION VIEW -->
-    <section id="pre-session-view" class="panel">
-      <div class="section-head">
-        <h2>1. Define Session Tasks</h2>
-        <span id="active-task-count" class="count-badge">0 active</span>
-      </div>
-
-      <div id="task-gate-notice" class="gate-notice">
-        Define at least <strong>1 active task</strong> to unlock your focus session. Your tasks guide the local AI on what to allow vs. block.
-      </div>
-
-      <form id="pre-task-form" class="task-form">
-        <input
-          id="pre-task-input"
-          type="text"
-          maxlength="160"
-          placeholder="e.g., Fix OAuth bug in React app"
-          autocomplete="off"
-        >
-        <button class="btn btn-secondary" type="submit">Add</button>
-      </form>
-
-      <ul id="pre-task-list" class="task-list"></ul>
-
-      <div class="duration-section">
+    <main id="pre-session-view" class="view-stack">
+      <section class="section-block">
         <div class="section-head">
-          <h2>2. Session Mode &amp; Timer</h2>
-          <span class="muted-text">No snooze • No pause</span>
+          <h2>Tasks</h2>
+          <span id="active-task-count" class="section-meta tabular">0 active</span>
         </div>
 
-        <div class="mode-switch" id="mode-switch">
-          <button type="button" class="mode-btn active" data-mode="single">Single Focus</button>
-          <button type="button" class="mode-btn" data-mode="pomodoro">Pomodoro</button>
+        <p id="task-gate-notice" class="gate-notice">
+          Add at least one active task to start a session.
+        </p>
+
+        <form id="pre-task-form" class="task-form">
+          <input
+            id="pre-task-input"
+            type="text"
+            maxlength="160"
+            placeholder="Add a task"
+            autocomplete="off"
+          >
+          <button class="btn btn-secondary" type="submit">Add</button>
+        </form>
+
+        <ul id="pre-task-list" class="task-list"></ul>
+      </section>
+
+      <section class="section-block divider-top">
+        <div class="section-head">
+          <h2>Timer</h2>
         </div>
 
-        <div id="single-config-panel" class="preset-row">
-          <div class="preset-row" id="duration-presets">
-            <button type="button" class="preset-btn active" data-minutes="25">25m</button>
-            <button type="button" class="preset-btn" data-minutes="45">45m</button>
-            <button type="button" class="preset-btn" data-minutes="60">60m</button>
-            <button type="button" class="preset-btn" data-minutes="90">90m</button>
-            <label class="custom-min-wrap" title="Custom minutes (5-240)">
-              <input id="custom-minutes-input" type="number" min="5" max="240" value="25">
-              <span>m</span>
-            </label>
+        <div class="segmented" id="mode-switch" role="tablist" aria-label="Session mode">
+          <button type="button" class="seg-item active" data-mode="single">Single</button>
+          <button type="button" class="seg-item" data-mode="pomodoro">Pomodoro</button>
+        </div>
+
+        <div id="single-config-panel" class="single-panel">
+          <div class="segmented preset-track" id="duration-presets">
+            <button type="button" class="seg-item active" data-minutes="25">25m</button>
+            <button type="button" class="seg-item" data-minutes="45">45m</button>
+            <button type="button" class="seg-item" data-minutes="60">60m</button>
+            <button type="button" class="seg-item" data-minutes="90">90m</button>
           </div>
+          <label class="custom-min-wrap" title="Custom minutes">
+            <input id="custom-minutes-input" class="tabular" type="number" min="5" max="240" value="25">
+            <span>m</span>
+          </label>
         </div>
 
         <div id="pomodoro-config-panel" class="pomodoro-panel hidden">
-          <div class="preset-row" id="pomodoro-presets">
-            <button type="button" class="preset-btn active" data-pomo="classic">25/5 × 4</button>
-            <button type="button" class="preset-btn" data-pomo="deep">50/10 × 2</button>
-            <button type="button" class="preset-btn" data-pomo="sprint">15/3 × 4</button>
+          <div class="segmented" id="pomodoro-presets">
+            <button type="button" class="seg-item active" data-pomo="classic">25/5 × 4</button>
+            <button type="button" class="seg-item" data-pomo="deep">50/10 × 2</button>
+            <button type="button" class="seg-item" data-pomo="sprint">15/3 × 4</button>
           </div>
           <div class="pomo-inputs-grid">
             <label class="pomo-field">
-              <span>Focus (m)</span>
-              <input id="pomo-work-input" type="number" min="5" max="90" value="25">
+              <span>Focus</span>
+              <input id="pomo-work-input" class="tabular" type="number" min="5" max="90" value="25">
             </label>
             <label class="pomo-field">
-              <span>Break (m)</span>
-              <input id="pomo-short-input" type="number" min="1" max="30" value="5">
+              <span>Break</span>
+              <input id="pomo-short-input" class="tabular" type="number" min="1" max="30" value="5">
             </label>
             <label class="pomo-field">
               <span>Rounds</span>
-              <input id="pomo-cycles-input" type="number" min="1" max="8" value="4">
+              <input id="pomo-cycles-input" class="tabular" type="number" min="1" max="8" value="4">
             </label>
             <label class="pomo-field">
-              <span>Long Brk</span>
-              <input id="pomo-long-input" type="number" min="5" max="60" value="15">
+              <span>Long</span>
+              <input id="pomo-long-input" class="tabular" type="number" min="5" max="60" value="15">
             </label>
           </div>
-          <p id="pomo-summary-text" class="pomo-summary">4 focus rounds (100m focus) • 3 breaks (15m unblocked)</p>
+          <p id="pomo-summary-text" class="pomo-summary tabular">4 focus rounds (100m focus), 3 breaks (15m unblocked)</p>
         </div>
-      </div>
 
-      <button id="start-session-btn" class="btn btn-primary full-width" type="button" disabled>
-        Start Focus Session
-      </button>
-    </section>
+        <button id="start-session-btn" class="btn btn-primary full-width" type="button" disabled>
+          Start session
+        </button>
+      </section>
+    </main>
 
     <!-- ACTIVE SESSION VIEW -->
-    <section id="active-session-view" class="panel hidden">
-      <div id="timer-card" class="timer-card">
+    <main id="active-session-view" class="view-stack hidden">
+      <section id="timer-card" class="timer-stage">
         <div class="timer-top">
-          <span id="phase-pill" class="pill pill-indigo">Focus Active</span>
-          <span id="session-counts" class="muted-text">0 blocked • 0 allowed</span>
+          <span id="phase-pill" class="phase-label">Focus active</span>
+          <span id="session-counts" class="section-meta tabular">0 blocked · 0 allowed</span>
         </div>
-        <div id="countdown-display" class="countdown">25:00</div>
+        <div id="countdown-display" class="countdown tabular">25:00</div>
         <div class="progress-track">
           <div id="session-progress-bar" class="progress-fill"></div>
         </div>
         <div id="pomodoro-cycle-dots" class="cycle-dots hidden"></div>
-      </div>
+      </section>
 
       <div id="break-banner" class="break-banner hidden">
         <p class="break-banner-text">
-          Pomodoro break active — websites are <strong>temporarily unblocked</strong> until the timer ends.
+          Websites are temporarily unblocked during this break.
         </p>
         <button id="skip-break-btn" class="btn btn-secondary full-width" type="button">
-          End Break Early &amp; Resume Focus
+          End break early
         </button>
       </div>
 
-      <div class="section-head">
-        <h2>Session To-Do List</h2>
-        <span id="session-task-progress" class="count-badge">0/0 done</span>
-      </div>
-
-      <form id="active-task-form" class="task-form">
-        <input
-          id="active-task-input"
-          type="text"
-          maxlength="160"
-          placeholder="Add another task..."
-          autocomplete="off"
-        >
-        <button class="btn btn-secondary" type="submit">Add</button>
-      </form>
-
-      <ul id="active-task-list" class="task-list"></ul>
-
-      <div class="decisions-section">
+      <section class="section-block divider-top">
         <div class="section-head">
-          <h2>Recent Local AI Decisions</h2>
+          <h2>Tasks</h2>
+          <span id="session-task-progress" class="section-meta tabular">0/0 done</span>
+        </div>
+
+        <form id="active-task-form" class="task-form">
+          <input
+            id="active-task-input"
+            type="text"
+            maxlength="160"
+            placeholder="Add a task"
+            autocomplete="off"
+          >
+          <button class="btn btn-secondary" type="submit">Add</button>
+        </form>
+
+        <ul id="active-task-list" class="task-list"></ul>
+      </section>
+
+      <section class="section-block divider-top">
+        <div class="section-head">
+          <h2>Recent activity</h2>
         </div>
         <ul id="recent-decisions-list" class="decisions-list"></ul>
-      </div>
+      </section>
 
-      <!-- NO SNOOZE: ONLY DELIBERATE COMPLETE STOP -->
-      <div class="stop-zone">
+      <section class="section-block divider-top">
         <button id="show-stop-confirm-btn" class="btn btn-danger-outline full-width" type="button">
-          Emergency Stop Session (No Snooze)
+          Stop session
         </button>
 
         <div id="stop-confirm-box" class="stop-confirm hidden">
           <p class="stop-warning">
-            Stopping early ends your session completely and will <strong>NOT</strong> count toward your daily streak. Type <code>STOP</code> below to confirm:
+            Stopping early ends the session without streak credit. Type <strong>STOP</strong> to confirm.
           </p>
           <div class="stop-confirm-row">
-            <input id="stop-confirm-input" type="text" placeholder="Type STOP" autocomplete="off">
-            <button id="confirm-stop-btn" class="btn btn-danger" type="button" disabled>Complete Stop</button>
+            <input id="stop-confirm-input" type="text" placeholder="STOP" autocomplete="off">
+            <button id="confirm-stop-btn" class="btn btn-danger" type="button" disabled>Confirm stop</button>
           </div>
-          <button id="cancel-stop-btn" class="link-btn" type="button">Keep Focusing</button>
+          <button id="cancel-stop-btn" class="btn btn-ghost full-width" type="button">Keep focusing</button>
         </div>
-      </div>
-    </section>
+      </section>
+    </main>
 
     <!-- STREAK FOOTER -->
-    <footer class="streak-footer">
-      <div class="streak-stats">
+    <footer class="streak-footer divider-top">
+      <div class="streak-stats tabular">
         <div class="stat-cell">
           <span class="stat-val" id="streak-current">0</span>
           <span class="stat-lbl">Current</span>
@@ -197,7 +198,7 @@
           <span class="stat-lbl">Sessions</span>
         </div>
       </div>
-      <div id="streak-week-strip" class="week-strip" title="Last 7 days activity"></div>
+      <div id="streak-week-strip" class="week-strip" title="Last 7 days"></div>
     </footer>
   </div>
 

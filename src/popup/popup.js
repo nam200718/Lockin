@@ -1,6 +1,7 @@
 import { checkGeminiNanoStatus, downloadGeminiNano } from '../classifier/local-ai.js';
 import { POMODORO_PRESETS, buildPomodoroPhases } from '../core/pomodoro.js';
 import { getActivePhase, getActiveTasks, isBreakPhase } from '../core/session.js';
+import { createInitialStreakState, getRecentDaysActivity } from '../core/streak.js';
 
 let currentState = null;
 let selectedMode = 'single';
@@ -11,7 +12,6 @@ let countdownTimerId = null;
 const els = {
   headerStreakPill: document.getElementById('header-streak-pill'),
   openOptionsBtn: document.getElementById('open-options-btn'),
-  aiDot: document.getElementById('ai-dot'),
   aiStatusText: document.getElementById('ai-status-text'),
   enableNanoBtn: document.getElementById('enable-nano-btn'),
   errorBanner: document.getElementById('error-banner'),
@@ -63,6 +63,9 @@ const els = {
 };
 
 async function sendAction(type, payload = {}) {
+  if (!globalThis.chrome?.runtime?.sendMessage) {
+    return null;
+  }
   const res = await chrome.runtime.sendMessage({ type, payload });
   if (!res || !res.ok) {
     throw new Error(res?.error || 'Request failed');
@@ -144,7 +147,7 @@ function renderRecentDecisions(decisions) {
   if (top.length === 0) {
     const li = document.createElement('li');
     li.className = 'muted-text';
-    li.textContent = 'Browse normally — local AI evaluates pages in real time.';
+    li.textContent = 'No activity yet.';
     els.recentDecisionsList.appendChild(li);
     return;
   }
@@ -162,15 +165,15 @@ function renderRecentDecisions(decisions) {
 
     const reason = document.createElement('div');
     reason.className = 'decision-reason';
-    reason.textContent = `${item.engine}: ${item.reason}`;
+    reason.textContent = item.reason;
 
     meta.append(host, reason);
 
-    const badge = document.createElement('span');
-    badge.className = `pill ${item.verdict === 'block' ? 'pill-block' : 'pill-allow'}`;
-    badge.textContent = item.verdict === 'block' ? 'Blocked' : 'Allowed';
+    const verdict = document.createElement('span');
+    verdict.className = item.verdict === 'block' ? 'verdict-block' : 'verdict-allow';
+    verdict.textContent = item.verdict === 'block' ? 'Blocked' : 'Allowed';
 
-    li.append(meta, badge);
+    li.append(meta, verdict);
     els.recentDecisionsList.appendChild(li);
   }
 }
@@ -181,8 +184,9 @@ function renderStreak(effectiveStreak, recentDays) {
   const total = effectiveStreak?.totalCompletedSessions ?? 0;
 
   els.headerStreakPill.textContent = effectiveStreak?.atRisk
-    ? `${curr}d at risk!`
+    ? `${curr}d at risk`
     : `${curr}d streak`;
+  els.headerStreakPill.classList.toggle('at-risk', Boolean(effectiveStreak?.atRisk));
   els.streakCurrent.textContent = String(curr);
   els.streakLongest.textContent = String(best);
   els.streakTotal.textContent = String(total);
@@ -192,7 +196,7 @@ function renderStreak(effectiveStreak, recentDays) {
     const dot = document.createElement('div');
     dot.className = `day-dot${day.sessions > 0 ? ' done' : ''}${day.isToday ? ' today' : ''}`;
     dot.title = `${day.dateKey}: ${day.sessions} session(s), ${day.minutes}m`;
-    dot.textContent = day.label.slice(0, 2);
+    dot.textContent = day.label.slice(0, 1);
     els.streakWeekStrip.appendChild(dot);
   }
 }
@@ -200,21 +204,18 @@ function renderStreak(effectiveStreak, recentDays) {
 async function renderAiStatusBar(settings) {
   const nano = await checkGeminiNanoStatus();
   els.enableNanoBtn.classList.add('hidden');
-  els.aiDot.classList.remove('amber');
 
   if (settings?.preferGeminiNano && nano.status === 'available') {
-    els.aiStatusText.textContent = 'AI: Gemini Nano (On-Device • $0)';
+    els.aiStatusText.textContent = 'Gemini Nano ready';
   } else if (settings?.preferGeminiNano && nano.status === 'downloadable') {
-    els.aiDot.classList.add('amber');
-    els.aiStatusText.textContent = 'AI: Local Smart Classifier (Nano ready)';
+    els.aiStatusText.textContent = 'Local classifier active';
     els.enableNanoBtn.classList.remove('hidden');
   } else if (settings?.preferGeminiNano && nano.status === 'downloading') {
-    els.aiDot.classList.add('amber');
-    els.aiStatusText.textContent = 'AI: Downloading Gemini Nano...';
+    els.aiStatusText.textContent = 'Downloading Gemini Nano';
   } else if (settings?.ollamaEnabled) {
-    els.aiStatusText.textContent = `AI: Local Ollama (${settings.ollamaModel})`;
+    els.aiStatusText.textContent = `Local Ollama (${settings.ollamaModel})`;
   } else {
-    els.aiStatusText.textContent = 'AI: Local Smart Classifier ($0)';
+    els.aiStatusText.textContent = 'Local classifier';
   }
 }
 
@@ -229,7 +230,7 @@ function getPomodoroConfigFromInputs() {
 }
 
 function updateModeUi() {
-  for (const btn of els.modeSwitch.querySelectorAll('.mode-btn')) {
+  for (const btn of els.modeSwitch.querySelectorAll('.seg-item')) {
     btn.classList.toggle('active', btn.dataset.mode === selectedMode);
   }
   els.singleConfigPanel.classList.toggle('hidden', selectedMode !== 'single');
@@ -241,7 +242,7 @@ function updatePomodoroSummary() {
     const schedule = buildPomodoroPhases(getPomodoroConfigFromInputs(), 0);
     const breakCount = Math.max(0, schedule.config.cycles - 1);
     els.pomoSummaryText.textContent = breakCount > 0
-      ? `${schedule.config.cycles} focus rounds (${schedule.totalFocusMinutes}m focus) • ${breakCount} break${breakCount === 1 ? '' : 's'} (${schedule.totalBreakMinutes}m unblocked)`
+      ? `${schedule.config.cycles} focus rounds (${schedule.totalFocusMinutes}m focus), ${breakCount} break${breakCount === 1 ? '' : 's'} (${schedule.totalBreakMinutes}m unblocked)`
       : `1 focus round (${schedule.totalFocusMinutes}m focus)`;
   } catch (err) {
     els.pomoSummaryText.textContent = err.message;
@@ -272,7 +273,7 @@ function renderCycleDots(session, activePhase) {
         dot.classList.add('active-break');
       }
     }
-    dot.title = `Round ${c}/${totalCycles}`;
+    dot.title = `Round ${c} of ${totalCycles}`;
     els.pomodoroCycleDots.appendChild(dot);
   }
 }
@@ -304,7 +305,15 @@ function updateCountdownTick() {
 }
 
 function render() {
-  if (!currentState) return;
+  if (!currentState) {
+    renderTaskList(els.preTaskList, []);
+    renderStreak(
+      { currentStreak: 0, longestStreak: 0, totalCompletedSessions: 0 },
+      getRecentDaysActivity(createInitialStreakState(), 7)
+    );
+    renderAiStatusBar({});
+    return;
+  }
   const { session, tasks, effectiveStreak, recentDays, recentDecisions, settings } = currentState;
 
   if (!defaultsInitialized && settings) {
@@ -332,23 +341,20 @@ function render() {
     els.breakBanner.classList.toggle('hidden', !onBreak);
 
     if (onBreak) {
-      els.phasePill.className = 'pill pill-allow';
       els.phasePill.textContent = phase.type === 'long_break'
-        ? 'Long Break • Unblocked'
-        : 'Break • Sites Unblocked';
+        ? 'Long break · Sites unblocked'
+        : 'Break · Sites unblocked';
     } else if (session.mode === 'pomodoro' && phase) {
-      els.phasePill.className = 'pill pill-indigo';
-      els.phasePill.textContent = `Focus • Round ${phase.cycle}/${phase.totalCycles}`;
+      els.phasePill.textContent = `Focus · Round ${phase.cycle} of ${phase.totalCycles}`;
     } else {
-      els.phasePill.className = 'pill pill-indigo';
-      els.phasePill.textContent = 'Focus Active';
+      els.phasePill.textContent = 'Focus active';
     }
 
     renderCycleDots(session, phase);
 
     const doneCount = tasks.filter((t) => t.completed).length;
     els.sessionTaskProgress.textContent = `${doneCount}/${tasks.length} done`;
-    els.sessionCounts.textContent = `${session.blockedCount || 0} blocked • ${session.allowedCount || 0} allowed`;
+    els.sessionCounts.textContent = `${session.blockedCount || 0} blocked · ${session.allowedCount || 0} allowed`;
 
     renderTaskList(els.activeTaskList, tasks);
     renderRecentDecisions(recentDecisions);
@@ -388,14 +394,16 @@ async function refreshState() {
 // --- Event Handlers ---
 
 els.openOptionsBtn.addEventListener('click', () => {
-  chrome.runtime.openOptionsPage();
+  if (globalThis.chrome?.runtime?.openOptionsPage) {
+    chrome.runtime.openOptionsPage();
+  }
 });
 
 els.enableNanoBtn.addEventListener('click', async () => {
   try {
     showError('');
     els.enableNanoBtn.disabled = true;
-    els.aiStatusText.textContent = 'Starting Gemini Nano download...';
+    els.aiStatusText.textContent = 'Starting Gemini Nano download';
     await downloadGeminiNano((ratio) => {
       const pct = Math.round(ratio * 100);
       els.aiStatusText.textContent = `Downloading Gemini Nano: ${pct}%`;
@@ -432,13 +440,13 @@ els.activeTaskForm.addEventListener('submit', (e) => {
 });
 
 els.durationPresets.addEventListener('click', (e) => {
-  const btn = e.target.closest('.preset-btn');
+  const btn = e.target.closest('.seg-item');
   if (!btn) return;
   const mins = Number(btn.dataset.minutes);
   if (!Number.isFinite(mins)) return;
   selectedMinutes = mins;
   els.customMinutesInput.value = String(mins);
-  for (const b of els.durationPresets.querySelectorAll('.preset-btn')) {
+  for (const b of els.durationPresets.querySelectorAll('.seg-item')) {
     b.classList.toggle('active', b === btn);
   }
 });
@@ -448,20 +456,20 @@ els.customMinutesInput.addEventListener('input', () => {
   if (Number.isFinite(val)) {
     selectedMinutes = val;
   }
-  for (const b of els.durationPresets.querySelectorAll('.preset-btn')) {
+  for (const b of els.durationPresets.querySelectorAll('.seg-item')) {
     b.classList.toggle('active', Number(b.dataset.minutes) === val);
   }
 });
 
 els.modeSwitch.addEventListener('click', (e) => {
-  const btn = e.target.closest('.mode-btn');
+  const btn = e.target.closest('.seg-item');
   if (!btn) return;
   selectedMode = btn.dataset.mode === 'pomodoro' ? 'pomodoro' : 'single';
   updateModeUi();
 });
 
 els.pomodoroPresets.addEventListener('click', (e) => {
-  const btn = e.target.closest('.preset-btn');
+  const btn = e.target.closest('.seg-item');
   if (!btn) return;
   const preset = POMODORO_PRESETS[btn.dataset.pomo];
   if (!preset) return;
@@ -469,7 +477,7 @@ els.pomodoroPresets.addEventListener('click', (e) => {
   els.pomoShortInput.value = String(preset.shortBreakMinutes);
   els.pomoCyclesInput.value = String(preset.cycles);
   els.pomoLongInput.value = String(preset.longBreakMinutes);
-  for (const b of els.pomodoroPresets.querySelectorAll('.preset-btn')) {
+  for (const b of els.pomodoroPresets.querySelectorAll('.seg-item')) {
     b.classList.toggle('active', b === btn);
   }
   updatePomodoroSummary();
@@ -477,7 +485,7 @@ els.pomodoroPresets.addEventListener('click', (e) => {
 
 for (const input of [els.pomoWorkInput, els.pomoShortInput, els.pomoCyclesInput, els.pomoLongInput]) {
   input.addEventListener('input', () => {
-    for (const b of els.pomodoroPresets.querySelectorAll('.preset-btn')) {
+    for (const b of els.pomodoroPresets.querySelectorAll('.seg-item')) {
       b.classList.remove('active');
     }
     updatePomodoroSummary();

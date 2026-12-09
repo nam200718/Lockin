@@ -86,10 +86,10 @@ function drawIcon(size) {
       if (dist <= 0.8) {
         const edgeAlpha = dist <= 0 ? 255 : Math.max(0, Math.round((0.8 - dist) * 255));
         const t = (x + y) / (2 * size);
-        // Deep indigo (#312e81 -> #4f46e5)
-        const bgR = Math.round(30 + t * 49);
-        const bgG = Math.round(27 + t * 43);
-        const bgB = Math.round(75 + t * 154);
+        // Deep Pine (#14532d -> #1b6b3a)
+        const bgR = Math.round(20 + t * 7);
+        const bgG = Math.round(83 + t * 24);
+        const bgB = Math.round(45 + t * 13);
         blendPixel(buf, size, x, y, bgR, bgG, bgB, edgeAlpha);
       }
 
@@ -111,15 +111,15 @@ function drawIcon(size) {
       }
 
       if (insideShield) {
-        blendPixel(buf, size, x, y, 248, 250, 252, 240);
+        blendPixel(buf, size, x, y, 246, 247, 245, 245);
       }
 
-      // Inner emerald focus dot/check circle
+      // Inner deep-pine focus dot
       const dCenter = Math.hypot(x - cx, y - (cy - size * 0.02));
       const dotRadius = size * 0.14;
       if (dCenter <= dotRadius + 0.6) {
         const dotAlpha = dCenter <= dotRadius ? 255 : Math.max(0, Math.round((dotRadius + 0.6 - dCenter) * 255));
-        blendPixel(buf, size, x, y, 16, 185, 129, dotAlpha);
+        blendPixel(buf, size, x, y, 20, 83, 45, dotAlpha);
       }
     }
   }

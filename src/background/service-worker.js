@@ -55,10 +55,10 @@ async function updateBadge(session, now = Date.now()) {
   const phase = getActivePhase(session, now);
   const mins = Math.max(1, Math.ceil(getPhaseRemainingMs(session, now) / 60_000));
   if (isBreakPhase(phase)) {
-    await chrome.action.setBadgeBackgroundColor({ color: '#10b981' });
+    await chrome.action.setBadgeBackgroundColor({ color: '#0f766e' });
     await chrome.action.setBadgeText({ text: `B${mins}m` });
   } else {
-    await chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
+    await chrome.action.setBadgeBackgroundColor({ color: '#14532d' });
     await chrome.action.setBadgeText({ text: `${mins}m` });
   }
 }
@@ -146,17 +146,17 @@ async function syncSessionLifecycle(now = Date.now()) {
     lastEvaluatedKeyByTab.clear();
 
     if (isBreakPhase(phase)) {
-      const breakLabel = phase.type === 'long_break' ? 'Long Break' : 'Short Break';
+      const breakLabel = phase.type === 'long_break' ? 'Long break' : 'Short break';
       await notifyUser(
         `pomodoro-phase-${session.id}-${phase.index}`,
-        `Pomodoro ${breakLabel} — Sites Unblocked!`,
-        `Take a ${phase.durationMinutes} min break. Blocking resumes automatically for Round ${phase.cycle + 1}/${phase.totalCycles}.`
+        `Pomodoro ${breakLabel.toLowerCase()} started`,
+        `Sites are unblocked for ${phase.durationMinutes} min. Blocking resumes for Round ${phase.cycle + 1}/${phase.totalCycles}.`
       );
     } else if (phase.type === 'focus') {
       await notifyUser(
         `pomodoro-phase-${session.id}-${phase.index}`,
-        'Break Over — Back to Focus!',
-        `Round ${phase.cycle}/${phase.totalCycles} (${phase.durationMinutes} min) started. Distracting sites are blocked again.`
+        'Break over, focus resumed',
+        `Round ${phase.cycle}/${phase.totalCycles} (${phase.durationMinutes} min) started. Distracting sites are blocked.`
       );
       await evaluateAllOpenTabs();
     }

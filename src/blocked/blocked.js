@@ -7,13 +7,13 @@ const pageTitle = params.get('title') || '';
 const reason = params.get('reason') || 'Identified as off-task distraction.';
 const engine = params.get('engine') || 'local-heuristic';
 const category = params.get('category') || 'distraction';
-const hostname = normalizeHostname(targetUrl) || 'this site';
+const hostname = normalizeHostname(targetUrl) || 'This site';
 
 const ENGINE_LABELS = {
-  'gemini-nano': 'On-Device Gemini Nano ($0 Cloud Cost)',
-  'local-ollama': 'Local Ollama ($0 Cloud Cost)',
-  'local-heuristic': 'Local Smart Classifier ($0 Cloud Cost)',
-  'user-rule': 'Custom Domain Rule ($0 Cloud Cost)'
+  'gemini-nano': 'Gemini Nano',
+  'local-ollama': 'Local Ollama',
+  'local-heuristic': 'Local classifier',
+  'user-rule': 'Custom domain rule'
 };
 
 const els = {
@@ -34,9 +34,9 @@ const els = {
 
 els.blockedHost.textContent = hostname;
 els.blockedPageTitle.textContent = pageTitle || hostname;
-els.blockedUrl.textContent = targetUrl || '—';
+els.blockedUrl.textContent = targetUrl || 'Unavailable';
 els.blockedReason.textContent = reason;
-els.blockedEngine.textContent = ENGINE_LABELS[engine] || `${engine} ($0 Cloud Cost)`;
+els.blockedEngine.textContent = ENGINE_LABELS[engine] || engine;
 els.blockedCategory.textContent = category;
 
 let activeSession = null;
@@ -50,7 +50,7 @@ function formatClock(ms) {
 }
 
 async function refreshSessionState() {
-  if (refreshingState) return;
+  if (refreshingState || !globalThis.chrome?.runtime?.sendMessage) return;
   refreshingState = true;
   try {
     const res = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
@@ -64,15 +64,15 @@ async function refreshSessionState() {
 
 function updateCountdown() {
   if (!activeSession || activeSession.status !== 'active') {
-    els.countdownPill.className = 'pill pill-indigo';
-    els.countdownPill.textContent = 'Session ended';
+    els.countdownPill.className = 'countdown-meta tabular';
+    els.countdownPill.textContent = 'Focus session active';
     els.breakUnblockedBanner.classList.add('hidden');
     return;
   }
   const now = Date.now();
   const phase = getActivePhase(activeSession, now);
   if (!phase) {
-    els.countdownPill.textContent = 'Session complete!';
+    els.countdownPill.textContent = 'Session complete';
     els.breakUnblockedBanner.classList.add('hidden');
     refreshSessionState();
     return;
@@ -85,15 +85,15 @@ function updateCountdown() {
   }
 
   if (isBreakPhase(phase)) {
-    els.countdownPill.className = 'pill pill-allow';
-    els.countdownPill.textContent = `Break Active • Sites Unblocked (${formatClock(rem)})`;
+    els.countdownPill.className = 'countdown-meta break-active tabular';
+    els.countdownPill.textContent = `Break · ${formatClock(rem)}`;
     els.breakUnblockedBanner.classList.toggle('hidden', !targetUrl);
   } else {
-    els.countdownPill.className = 'pill pill-indigo';
+    els.countdownPill.className = 'countdown-meta tabular';
     els.breakUnblockedBanner.classList.add('hidden');
     if (activeSession.mode === 'pomodoro') {
       const suffix = phase.cycle < phase.totalCycles ? 'until break' : 'until finish';
-      els.countdownPill.textContent = `Round ${phase.cycle}/${phase.totalCycles} • ${formatClock(rem)} ${suffix}`;
+      els.countdownPill.textContent = `Round ${phase.cycle} of ${phase.totalCycles} · ${formatClock(rem)} ${suffix}`;
     } else {
       els.countdownPill.textContent = `${formatClock(rem)} remaining`;
     }
@@ -101,6 +101,13 @@ function updateCountdown() {
 }
 
 async function init() {
+  if (!globalThis.chrome?.runtime?.sendMessage) {
+    const li = document.createElement('li');
+    li.textContent = 'Active session tasks appear here.';
+    els.activeTasksList.appendChild(li);
+    return;
+  }
+
   try {
     const res = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
     if (!res?.ok) return;
@@ -113,7 +120,7 @@ async function init() {
     els.activeTasksList.replaceChildren();
     if (activeTasks.length === 0) {
       const li = document.createElement('li');
-      li.textContent = 'Finish your current focus session.';
+      li.textContent = 'No active tasks.';
       els.activeTasksList.appendChild(li);
     } else {
       for (const task of activeTasks) {
@@ -140,7 +147,7 @@ els.backToWorkBtn.addEventListener('click', () => {
 });
 
 els.falsePositiveBtn.addEventListener('click', async () => {
-  if (!hostname || !targetUrl) return;
+  if (!hostname || !targetUrl || !globalThis.chrome?.runtime?.sendMessage) return;
   try {
     els.falsePositiveBtn.disabled = true;
     const res = await chrome.runtime.sendMessage({
@@ -150,7 +157,7 @@ els.falsePositiveBtn.addEventListener('click', async () => {
     if (!res?.ok) {
       throw new Error(res?.error || 'Unable to update session allowlist');
     }
-    els.statusMsg.textContent = `Allowed ${hostname} for the rest of this focus session. Returning...`;
+    els.statusMsg.textContent = `Allowed ${hostname} for this session. Redirecting.`;
     els.statusMsg.classList.remove('hidden');
     setTimeout(() => {
       window.location.href = targetUrl;

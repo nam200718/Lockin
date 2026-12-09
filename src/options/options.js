@@ -1,5 +1,6 @@
 import { STREAK_MILESTONES } from '../core/constants.js';
 import { checkGeminiNanoStatus, downloadGeminiNano } from '../classifier/local-ai.js';
+import { createInitialStreakState, getRecentDaysActivity } from '../core/streak.js';
 
 const els = {
   saveToast: document.getElementById('save-toast'),
@@ -42,6 +43,9 @@ const els = {
 };
 
 async function sendAction(type, payload = {}) {
+  if (!globalThis.chrome?.runtime?.sendMessage) {
+    return null;
+  }
   const res = await chrome.runtime.sendMessage({ type, payload });
   if (!res || !res.ok) {
     throw new Error(res?.error || 'Request failed');
@@ -65,20 +69,20 @@ function parseDomainLines(raw) {
 async function refreshNanoStatus() {
   const nano = await checkGeminiNanoStatus();
   if (nano.status === 'available') {
-    els.nanoStatusBadge.textContent = `Status: Ready (${nano.api})`;
+    els.nanoStatusBadge.textContent = `Ready (${nano.api})`;
     els.downloadNanoBtn.disabled = true;
-    els.downloadNanoBtn.textContent = 'Gemini Nano Ready';
+    els.downloadNanoBtn.textContent = 'Gemini Nano ready';
   } else if (nano.status === 'downloadable') {
-    els.nanoStatusBadge.textContent = 'Status: Supported — click to download model';
+    els.nanoStatusBadge.textContent = 'Supported, ready to download';
     els.downloadNanoBtn.disabled = false;
-    els.downloadNanoBtn.textContent = 'Download / Initialize Gemini Nano';
+    els.downloadNanoBtn.textContent = 'Download Gemini Nano';
   } else if (nano.status === 'downloading') {
-    els.nanoStatusBadge.textContent = 'Status: Downloading in background...';
+    els.nanoStatusBadge.textContent = 'Downloading in background';
     els.downloadNanoBtn.disabled = true;
   } else {
-    els.nanoStatusBadge.textContent = 'Status: Unavailable on this Chrome profile (Local Smart Classifier active)';
+    els.nanoStatusBadge.textContent = 'Unavailable in this Chrome profile';
     els.downloadNanoBtn.disabled = false;
-    els.downloadNanoBtn.textContent = 'Retry Gemini Nano Check';
+    els.downloadNanoBtn.textContent = 'Retry check';
   }
 }
 
@@ -92,10 +96,10 @@ function renderAnalytics(state) {
   els.milestonesRow.replaceChildren();
   for (const m of STREAK_MILESTONES) {
     const unlocked = eff.unlockedMilestones.includes(m);
-    const pill = document.createElement('span');
-    pill.className = `pill ${unlocked ? 'pill-allow' : ''}`;
-    pill.textContent = `${m}d ${unlocked ? '✓' : ''}`.trim();
-    els.milestonesRow.appendChild(pill);
+    const item = document.createElement('span');
+    item.className = `milestone-item${unlocked ? ' unlocked' : ''}`;
+    item.textContent = unlocked ? `${m}d ✓` : `${m}d`;
+    els.milestonesRow.appendChild(item);
   }
 
   els.history14Grid.replaceChildren();
@@ -107,7 +111,7 @@ function renderAnalytics(state) {
     const dateLine = document.createElement('div');
     dateLine.textContent = day.shortDate;
     const minLine = document.createElement('strong');
-    minLine.textContent = day.minutes > 0 ? `${day.minutes}m` : '—';
+    minLine.textContent = day.minutes > 0 ? `${day.minutes}m` : '0m';
 
     cell.append(dateLine, minLine);
     els.history14Grid.appendChild(cell);
@@ -131,19 +135,33 @@ function renderSettings(settings) {
 
 async function init() {
   const state = await sendAction('GET_STATE');
-  renderSettings(state.settings);
-  renderAnalytics(state);
+  if (state) {
+    renderSettings(state.settings);
+    renderAnalytics(state);
+  } else {
+    renderAnalytics({
+      effectiveStreak: {
+        currentStreak: 0,
+        longestStreak: 0,
+        totalFocusMinutes: 0,
+        totalCompletedSessions: 0,
+        totalStoppedEarly: 0,
+        unlockedMilestones: []
+      },
+      history14Days: getRecentDaysActivity(createInitialStreakState(), 14)
+    });
+  }
   await refreshNanoStatus();
 }
 
 els.downloadNanoBtn.addEventListener('click', async () => {
   try {
     els.downloadNanoBtn.disabled = true;
-    els.nanoProgressText.textContent = 'Initializing...';
+    els.nanoProgressText.textContent = 'Initializing';
     await downloadGeminiNano((ratio) => {
       els.nanoProgressText.textContent = `Downloading: ${Math.round(ratio * 100)}%`;
     });
-    els.nanoProgressText.textContent = 'Gemini Nano ready!';
+    els.nanoProgressText.textContent = 'Gemini Nano ready';
     await refreshNanoStatus();
   } catch (err) {
     els.nanoProgressText.textContent = err.message;
@@ -152,18 +170,20 @@ els.downloadNanoBtn.addEventListener('click', async () => {
 });
 
 els.testOllamaBtn.addEventListener('click', async () => {
-  els.ollamaTestResult.textContent = 'Testing...';
+  els.ollamaTestResult.textContent = 'Testing';
   try {
     const res = await sendAction('TEST_OLLAMA', {
       ollamaUrl: els.ollamaUrlInput.value.trim(),
       ollamaModel: els.ollamaModelInput.value.trim()
     });
-    if (res.reachable && res.hasModel) {
-      els.ollamaTestResult.textContent = `Connected! Model "${els.ollamaModelInput.value.trim()}" is available.`;
+    if (!res) {
+      els.ollamaTestResult.textContent = 'Extension context unavailable';
+    } else if (res.reachable && res.hasModel) {
+      els.ollamaTestResult.textContent = `Connected (${els.ollamaModelInput.value.trim()})`;
     } else if (res.reachable) {
-      els.ollamaTestResult.textContent = `Connected, but model not found. Run: ollama pull ${els.ollamaModelInput.value.trim()}`;
+      els.ollamaTestResult.textContent = 'Connected, model not found';
     } else {
-      els.ollamaTestResult.textContent = `Not reachable (${res.error || 'offline'}).`;
+      els.ollamaTestResult.textContent = `Not reachable (${res.error || 'offline'})`;
     }
   } catch (err) {
     els.ollamaTestResult.textContent = err.message;
@@ -183,8 +203,10 @@ els.saveAiSettingsBtn.addEventListener('click', async () => {
     pomodoroShortBreakMinutes: Math.max(1, Math.min(30, Math.round(Number(els.defaultPomoShort.value) || 5))),
     pomodoroLongBreakMinutes: Math.max(5, Math.min(60, Math.round(Number(els.defaultPomoLong.value) || 15)))
   });
-  renderSettings(state.settings);
-  showSavedToast('Settings Saved');
+  if (state) {
+    renderSettings(state.settings);
+    showSavedToast('Saved');
+  }
 });
 
 els.saveRulesBtn.addEventListener('click', async () => {
@@ -192,16 +214,20 @@ els.saveRulesBtn.addEventListener('click', async () => {
     alwaysAllowDomains: parseDomainLines(els.alwaysAllowTextarea.value),
     alwaysBlockDomains: parseDomainLines(els.alwaysBlockTextarea.value)
   });
-  renderSettings(state.settings);
-  showSavedToast('Domain Rules Saved');
+  if (state) {
+    renderSettings(state.settings);
+    showSavedToast('Saved');
+  }
 });
 
 els.resetStatsBtn.addEventListener('click', async () => {
-  const confirmed = window.confirm('Reset all focus streak counts and history? This cannot be undone.');
+  const confirmed = window.confirm('Reset all streak counts and history? This cannot be undone.');
   if (!confirmed) return;
   const state = await sendAction('RESET_STATS');
-  renderAnalytics(state);
-  showSavedToast('Stats Reset');
+  if (state) {
+    renderAnalytics(state);
+    showSavedToast('History reset');
+  }
 });
 
 els.runTestBtn.addEventListener('click', async () => {
@@ -221,24 +247,21 @@ els.runTestBtn.addEventListener('click', async () => {
       title: els.testerTitleInput.value.trim(),
       tasks: taskLines
     });
+    if (!result) return;
 
     els.testerOutput.replaceChildren();
     const headerRow = document.createElement('div');
-    headerRow.className = 'nano-actions';
+    headerRow.className = 'row-actions';
 
-    const verdictPill = document.createElement('span');
-    verdictPill.className = `pill ${result.verdict === 'block' ? 'pill-block' : 'pill-allow'}`;
-    verdictPill.textContent = `${result.verdict.toUpperCase()} (${Math.round(result.confidence * 100)}%)`;
+    const verdictSpan = document.createElement('span');
+    verdictSpan.className = result.verdict === 'block' ? 'tester-verdict-block' : 'tester-verdict-allow';
+    verdictSpan.textContent = `${result.verdict === 'block' ? 'Block' : 'Allow'} (${Math.round(result.confidence * 100)}%)`;
 
-    const enginePill = document.createElement('span');
-    enginePill.className = 'pill pill-indigo';
-    enginePill.textContent = result.engine;
+    const metaSpan = document.createElement('span');
+    metaSpan.className = 'muted-text';
+    metaSpan.textContent = `${result.engine} · ${result.category}`;
 
-    const catPill = document.createElement('span');
-    catPill.className = 'pill';
-    catPill.textContent = result.category;
-
-    headerRow.append(verdictPill, enginePill, catPill);
+    headerRow.append(verdictSpan, metaSpan);
 
     const reasonP = document.createElement('div');
     reasonP.textContent = result.reason;
