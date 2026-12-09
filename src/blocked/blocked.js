@@ -1,0 +1,124 @@
+import { normalizeHostname } from '../classifier/domain-rules.js';
+import { getActiveTasks } from '../core/session.js';
+
+const params = new URLSearchParams(window.location.search);
+const targetUrl = params.get('url') || '';
+const pageTitle = params.get('title') || '';
+const reason = params.get('reason') || 'Identified as off-task distraction.';
+const engine = params.get('engine') || 'local-heuristic';
+const category = params.get('category') || 'distraction';
+const hostname = normalizeHostname(targetUrl) || 'this site';
+
+const ENGINE_LABELS = {
+  'gemini-nano': 'On-Device Gemini Nano ($0 Cloud Cost)',
+  'local-ollama': 'Local Ollama ($0 Cloud Cost)',
+  'local-heuristic': 'Local Smart Classifier ($0 Cloud Cost)',
+  'user-rule': 'Custom Domain Rule ($0 Cloud Cost)'
+};
+
+const els = {
+  blockedHost: document.getElementById('blocked-host'),
+  blockedPageTitle: document.getElementById('blocked-page-title'),
+  blockedUrl: document.getElementById('blocked-url'),
+  blockedReason: document.getElementById('blocked-reason'),
+  blockedEngine: document.getElementById('blocked-engine'),
+  blockedCategory: document.getElementById('blocked-category'),
+  countdownPill: document.getElementById('countdown-pill'),
+  activeTasksList: document.getElementById('active-tasks-list'),
+  backToWorkBtn: document.getElementById('back-to-work-btn'),
+  falsePositiveBtn: document.getElementById('false-positive-btn'),
+  statusMsg: document.getElementById('status-msg')
+};
+
+els.blockedHost.textContent = hostname;
+els.blockedPageTitle.textContent = pageTitle || hostname;
+els.blockedUrl.textContent = targetUrl || '—';
+els.blockedReason.textContent = reason;
+els.blockedEngine.textContent = ENGINE_LABELS[engine] || `${engine} ($0 Cloud Cost)`;
+els.blockedCategory.textContent = category;
+
+let activeSession = null;
+
+function formatClock(ms) {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function updateCountdown() {
+  if (!activeSession || activeSession.status !== 'active') {
+    els.countdownPill.textContent = 'Session ended';
+    return;
+  }
+  const rem = activeSession.endsAt - Date.now();
+  if (rem <= 0) {
+    els.countdownPill.textContent = 'Session complete!';
+    return;
+  }
+  els.countdownPill.textContent = `${formatClock(rem)} remaining`;
+}
+
+async function init() {
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
+    if (!res?.ok) return;
+    const { session, tasks } = res.data;
+    activeSession = session;
+    updateCountdown();
+    setInterval(updateCountdown, 1000);
+
+    const activeTasks = getActiveTasks(tasks);
+    els.activeTasksList.replaceChildren();
+    if (activeTasks.length === 0) {
+      const li = document.createElement('li');
+      li.textContent = 'Finish your current focus session.';
+      els.activeTasksList.appendChild(li);
+    } else {
+      for (const task of activeTasks) {
+        const li = document.createElement('li');
+        li.textContent = task.text;
+        els.activeTasksList.appendChild(li);
+      }
+    }
+
+    if (!activeSession) {
+      els.falsePositiveBtn.classList.add('hidden');
+    }
+  } catch {
+    // Ignore errors when session ended
+  }
+}
+
+els.backToWorkBtn.addEventListener('click', () => {
+  if (window.history.length > 2) {
+    window.history.go(-2);
+  } else {
+    window.close();
+  }
+});
+
+els.falsePositiveBtn.addEventListener('click', async () => {
+  if (!hostname || !targetUrl) return;
+  try {
+    els.falsePositiveBtn.disabled = true;
+    const res = await chrome.runtime.sendMessage({
+      type: 'ALLOW_SITE_FOR_SESSION',
+      payload: { hostname, url: targetUrl }
+    });
+    if (!res?.ok) {
+      throw new Error(res?.error || 'Unable to update session allowlist');
+    }
+    els.statusMsg.textContent = `Allowed ${hostname} for the rest of this focus session. Returning...`;
+    els.statusMsg.classList.remove('hidden');
+    setTimeout(() => {
+      window.location.href = targetUrl;
+    }, 350);
+  } catch (err) {
+    els.falsePositiveBtn.disabled = false;
+    els.statusMsg.textContent = err.message;
+    els.statusMsg.classList.remove('hidden');
+  }
+});
+
+init();

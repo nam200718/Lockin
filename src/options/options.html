@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lockin — Local AI Settings & Streak Analytics</title>
+  <link rel="stylesheet" href="../styles/theme.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="options-page">
+    <header class="page-header">
+      <div class="brand">
+        <img src="../../icons/icon-48.png" alt="Lockin" class="brand-logo">
+        <div>
+          <h1>Lockin Settings &amp; Analytics</h1>
+          <p class="subtitle">100% Zero-Cloud-Bill Architecture — Local Built-in AI + Optional Local Ollama + Instant Heuristic Classifier</p>
+        </div>
+      </div>
+      <span id="save-toast" class="pill pill-allow hidden">Saved</span>
+    </header>
+
+    <div class="grid-layout">
+      <!-- LOCAL AI CONFIGURATION -->
+      <section class="card">
+        <h2>Zero-Cloud-Bill Local AI</h2>
+        <p class="card-desc">
+          Classification runs entirely on your computer. No API keys, no usage fees, and your browsing history never leaves Chrome.
+        </p>
+
+        <div class="subcard">
+          <div class="subcard-head">
+            <div>
+              <strong>1. Chrome Built-in AI (Gemini Nano)</strong>
+              <div id="nano-status-badge" class="muted">Checking availability...</div>
+            </div>
+            <label class="toggle-wrap">
+              <input id="prefer-nano-checkbox" type="checkbox">
+              <span>Prefer Nano</span>
+            </label>
+          </div>
+
+          <div class="nano-actions">
+            <button id="download-nano-btn" class="btn btn-primary" type="button">
+              Download / Initialize Gemini Nano
+            </button>
+            <span id="nano-progress-text" class="muted"></span>
+          </div>
+
+          <details class="setup-help">
+            <summary>How to enable Gemini Nano in Chrome (if unavailable)</summary>
+            <ol>
+              <li>Open <code>chrome://flags/#optimization-guide-on-device-model</code> and set to <strong>Enabled BypassPerfRequirement</strong>.</li>
+              <li>Open <code>chrome://flags/#prompt-api-for-gemini-nano</code> and set to <strong>Enabled</strong>.</li>
+              <li>Relaunch Chrome and click <strong>Download / Initialize Gemini Nano</strong> above.</li>
+            </ol>
+          </details>
+        </div>
+
+        <div class="subcard">
+          <div class="subcard-head">
+            <div>
+              <strong>2. Optional Local Ollama Fallback</strong>
+              <div class="muted">Runs locally via Ollama if Gemini Nano is unavailable</div>
+            </div>
+            <label class="toggle-wrap">
+              <input id="ollama-enabled-checkbox" type="checkbox">
+              <span>Enable Ollama</span>
+            </label>
+          </div>
+
+          <div class="form-grid">
+            <label class="field">
+              <span>Endpoint URL</span>
+              <input id="ollama-url-input" type="url" placeholder="http://localhost:11434">
+            </label>
+            <label class="field">
+              <span>Model Name</span>
+              <input id="ollama-model-input" type="text" placeholder="llama3.2:1b">
+            </label>
+          </div>
+
+          <div class="row-actions">
+            <button id="test-ollama-btn" class="btn btn-secondary" type="button">Test Ollama Connection</button>
+            <span id="ollama-test-result" class="muted"></span>
+          </div>
+        </div>
+
+        <div class="subcard">
+          <label class="field">
+            <span>Classification Strictness</span>
+            <select id="strictness-select">
+              <option value="balanced">Balanced (Recommended — allows clear work content on YouTube/Reddit)</option>
+              <option value="strict">Strict (Blocks ambiguous sites unless strongly tied to your tasks)</option>
+              <option value="relaxed">Relaxed (Only blocks clear distractions &amp; off-task feeds)</option>
+            </select>
+          </label>
+        </div>
+
+        <button id="save-ai-settings-btn" class="btn btn-primary" type="button">Save AI Settings</button>
+      </section>
+
+      <!-- STREAK & ANALYTICS -->
+      <section class="card">
+        <h2>Streak &amp; Focus Analytics</h2>
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <span class="metric-val" id="stat-current-streak">0</span>
+            <span class="metric-lbl">Current Streak (days)</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-val" id="stat-longest-streak">0</span>
+            <span class="metric-lbl">Longest Streak</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-val" id="stat-total-minutes">0m</span>
+            <span class="metric-lbl">Total Focus Time</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-val" id="stat-completed-vs-stopped">0 / 0</span>
+            <span class="metric-lbl">Completed / Stopped</span>
+          </div>
+        </div>
+
+        <div>
+          <h3 class="mini-title">Milestones</h3>
+          <div id="milestones-row" class="milestones-row"></div>
+        </div>
+
+        <div>
+          <h3 class="mini-title">Last 14 Days</h3>
+          <div id="history-14-grid" class="history-grid"></div>
+        </div>
+
+        <div class="row-actions end">
+          <button id="reset-stats-btn" class="btn btn-danger-outline" type="button">Reset Streak &amp; History</button>
+        </div>
+      </section>
+
+      <!-- CUSTOM DOMAIN RULES -->
+      <section class="card">
+        <h2>Custom Domain Rules</h2>
+        <p class="card-desc">Enter one domain per line (e.g. <code>github.com</code> or <code>youtube.com</code>).</p>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Always-Allow Work Domains</span>
+            <textarea id="always-allow-textarea" rows="6" placeholder="docs.company.com&#10;linear.app"></textarea>
+          </label>
+          <label class="field">
+            <span>Always-Block Distraction Domains</span>
+            <textarea id="always-block-textarea" rows="6" placeholder="news.example.com&#10;twitch.tv"></textarea>
+          </label>
+        </div>
+
+        <button id="save-rules-btn" class="btn btn-primary" type="button">Save Domain Rules</button>
+      </section>
+
+      <!-- LIVE AI TESTER -->
+      <section class="card">
+        <h2>Live Local AI Classification Tester</h2>
+        <p class="card-desc">Test how Lockin evaluates any URL and title against a sample task list.</p>
+
+        <label class="field">
+          <span>Sample Tasks (one per line; leave empty to use your current To-Do list)</span>
+          <textarea id="tester-tasks-input" rows="3" placeholder="Build React OAuth login flow&#10;Read PostgreSQL indexing docs"></textarea>
+        </label>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Test URL</span>
+            <input id="tester-url-input" type="url" placeholder="https://www.youtube.com/watch?v=abc123">
+          </label>
+          <label class="field">
+            <span>Page Title</span>
+            <input id="tester-title-input" type="text" placeholder="PostgreSQL B-Tree Indexing Deep Dive">
+          </label>
+        </div>
+
+        <button id="run-test-btn" class="btn btn-secondary" type="button">Test Classification</button>
+
+        <div id="tester-output" class="tester-output hidden"></div>
+      </section>
+    </div>
+  </div>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>

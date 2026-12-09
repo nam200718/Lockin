@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Site Blocked — Lockin</title>
+  <link rel="stylesheet" href="../styles/theme.css">
+  <link rel="stylesheet" href="blocked.css">
+</head>
+<body>
+  <main class="blocked-container">
+    <section class="blocked-card">
+      <div class="card-top">
+        <div class="shield-badge">
+          <img src="../../icons/icon-48.png" alt="Lockin">
+        </div>
+        <div class="top-meta">
+          <span class="pill pill-block">Focus Intervention</span>
+          <span id="countdown-pill" class="pill pill-indigo">--:-- remaining</span>
+        </div>
+      </div>
+
+      <h1 class="blocked-title">Stay on Track — Site Blocked</h1>
+      <p class="blocked-subtitle">
+        Lockin intercepted <strong id="blocked-host">this site</strong> so you can finish what you committed to. There is no snooze button.
+      </p>
+
+      <div class="info-box">
+        <div class="info-row">
+          <span class="info-label">Page</span>
+          <span id="blocked-page-title" class="info-value">—</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">URL</span>
+          <span id="blocked-url" class="info-value mono">—</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">Why blocked</span>
+          <span id="blocked-reason" class="info-value">—</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">Local Engine</span>
+          <span class="info-value">
+            <span id="blocked-engine" class="pill pill-allow">Local AI • $0 Cloud Cost</span>
+            <span id="blocked-category" class="pill">—</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="tasks-box">
+        <h2>Your Active Focus Tasks</h2>
+        <ul id="active-tasks-list" class="tasks-list"></ul>
+      </div>
+
+      <div id="status-msg" class="status-msg hidden"></div>
+
+      <div class="actions-row">
+        <button id="back-to-work-btn" class="btn btn-primary" type="button">Back to Work</button>
+        <button id="false-positive-btn" class="btn btn-secondary" type="button">
+          False positive? Allow this site for this session
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="blocked.js"></script>
+</body>
+</html>

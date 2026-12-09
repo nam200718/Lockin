@@ -1,0 +1,11 @@
+{
+  "name": "lockin",
+  "version": "1.0.0",
+  "description": "Zero-cloud-bill local AI focus website blocker Chrome extension with mandatory pre-session tasks and daily streak tracking.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "icons": "node scripts/generate-icons.mjs"
+  }
+}
