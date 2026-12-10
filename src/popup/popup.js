@@ -163,6 +163,7 @@ function renderRecentDecisions(decisions) {
     meta.className = 'decision-meta';
 
     const engineMap = {
+      'openrouter-decider': 'Decider v1.3',
       'local-ollama': 'Ollama',
       'gemini-nano': 'Gemini Nano',
       'local-heuristic': 'Heuristic',
@@ -249,20 +250,32 @@ function renderStreak(effectiveStreak, recentDays, badges = []) {
 }
 
 async function renderAiStatusBar(settings) {
-  const nano = await checkGeminiNanoStatus();
   els.enableNanoBtn.classList.add('hidden');
+  const hasKey = Boolean(String(settings?.openrouterApiKey || '').trim());
+  const hasProxy = Boolean(settings?.openrouterUseProxy);
+  const activeProvider =
+    settings?.aiProvider === 'openrouter' || settings?.aiProvider === 'gemini-nano'
+      ? settings.aiProvider
+      : hasKey || hasProxy
+        ? 'openrouter'
+        : 'gemini-nano';
 
-  if (settings?.preferGeminiNano && nano.status === 'available') {
-    els.aiStatusText.textContent = 'Gemini Nano ready';
-  } else if (settings?.preferGeminiNano && nano.status === 'downloadable') {
-    els.aiStatusText.textContent = 'Gemini Nano needs download';
+  if (activeProvider === 'openrouter') {
+    els.aiStatusText.textContent =
+      hasKey || hasProxy ? 'OpenRouter · Decider v1.3' : 'OpenRouter · Key required';
+    return;
+  }
+
+  const nano = await checkGeminiNanoStatus();
+  if (nano.status === 'available') {
+    els.aiStatusText.textContent = 'On-device · Gemini Nano';
+  } else if (nano.status === 'downloadable') {
+    els.aiStatusText.textContent = 'On-device · Download required';
     els.enableNanoBtn.classList.remove('hidden');
-  } else if (settings?.preferGeminiNano && nano.status === 'downloading') {
-    els.aiStatusText.textContent = 'Downloading Gemini Nano';
-  } else if (settings?.preferGeminiNano) {
-    els.aiStatusText.textContent = 'Local classifier (Nano unavailable)';
+  } else if (nano.status === 'downloading') {
+    els.aiStatusText.textContent = 'On-device · Downloading';
   } else {
-    els.aiStatusText.textContent = 'Local classifier';
+    els.aiStatusText.textContent = 'On-device · Unavailable';
   }
 }
 

@@ -6,6 +6,12 @@ import {
 import { createInitialBadgesState } from './badges.js';
 import { createInitialStreakState } from './streak.js';
 
+const EXTENSION_DEFAULT_SETTINGS = Object.freeze({
+  ...DEFAULT_SETTINGS,
+  aiProvider: 'openrouter',
+  openrouterUseProxy: true
+});
+
 function getStorageArea() {
   if (!globalThis.chrome?.storage?.local) {
     throw new Error('chrome.storage.local is unavailable in this environment.');
@@ -85,7 +91,7 @@ export async function getAllState() {
     tasks: Array.isArray(data[STORAGE_KEYS.TASKS]) ? data[STORAGE_KEYS.TASKS] : [],
     streak: data[STORAGE_KEYS.STREAK] ?? createInitialStreakState(),
     settings: {
-      ...DEFAULT_SETTINGS,
+      ...EXTENSION_DEFAULT_SETTINGS,
       ...(data[STORAGE_KEYS.SETTINGS] || {}),
       preferGeminiNano: true
     },
@@ -114,7 +120,7 @@ export async function saveStreak(streak) {
 }
 
 export async function saveSettings(settings) {
-  const merged = { ...DEFAULT_SETTINGS, ...settings, preferGeminiNano: true };
+  const merged = { ...EXTENSION_DEFAULT_SETTINGS, ...settings, preferGeminiNano: true };
   await getStorageArea().set({ [STORAGE_KEYS.SETTINGS]: merged });
   return merged;
 }

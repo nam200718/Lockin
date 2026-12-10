@@ -53,6 +53,7 @@ import {
   testGeminiNanoInference,
   warmGeminiNanoSession
 } from '../classifier/local-ai.js';
+import { testOpenRouterDecider } from '../classifier/openrouter-decider.js';
 import { createClassifierPipeline } from '../classifier/pipeline.js';
 
 const SESSION_CACHE_KEY = 'lockin_classifier_cache';
@@ -79,6 +80,14 @@ const lastEvaluatedKeyByTab = new Map();
 const pendingReevalTabs = new Set();
 let lifecycleSyncPromise = null;
 let flushQueuePromise = null;
+
+function getEffectiveAiProvider(settings) {
+  if (settings?.aiProvider === 'openrouter') return 'openrouter';
+  if (settings?.aiProvider === 'gemini-nano') return 'gemini-nano';
+  const hasOpenRouter =
+    Boolean(String(settings?.openrouterApiKey || '').trim()) || Boolean(settings?.openrouterUseProxy);
+  return hasOpenRouter ? 'openrouter' : 'gemini-nano';
+}
 
 function isPlaceholderTitle(title, url) {
   const cleanTitle = String(title || '').trim().toLowerCase();
@@ -863,7 +872,7 @@ async function handleMessage(message) {
       await saveTasks(nextTasks);
       pipeline.clearCache();
       lastEvaluatedKeyByTab.clear();
-      if (state.settings.preferGeminiNano) {
+      if (getEffectiveAiProvider(state.settings) === 'gemini-nano' && state.settings.preferGeminiNano) {
         pipeline.warmRubric(nextTasks, state.settings).catch(() => {});
       }
       if (isBlockingEnforced(state.session)) {
@@ -880,7 +889,7 @@ async function handleMessage(message) {
       await saveTasks(nextTasks);
       pipeline.clearCache();
       lastEvaluatedKeyByTab.clear();
-      if (state.settings.preferGeminiNano) {
+      if (getEffectiveAiProvider(state.settings) === 'gemini-nano' && state.settings.preferGeminiNano) {
         pipeline.warmRubric(nextTasks, state.settings).catch(() => {});
       }
       if (isBlockingEnforced(state.session)) {
@@ -903,7 +912,7 @@ async function handleMessage(message) {
       await saveTasks(nextTasks);
       pipeline.clearCache();
       lastEvaluatedKeyByTab.clear();
-      if (state.settings.preferGeminiNano) {
+      if (getEffectiveAiProvider(state.settings) === 'gemini-nano' && state.settings.preferGeminiNano) {
         pipeline.warmRubric(nextTasks, state.settings).catch(() => {});
       }
       if (isBlockingEnforced(state.session)) {
@@ -965,7 +974,7 @@ async function handleMessage(message) {
       resetGeminiNanoSessions();
       lastEvaluatedKeyByTab.clear();
 
-      if (state.settings.preferGeminiNano) {
+      if (getEffectiveAiProvider(state.settings) === 'gemini-nano' && state.settings.preferGeminiNano) {
         warmGeminiNanoSession(state.settings.strictness, { fast: true }).catch(() => {});
         pipeline.warmRubric(state.tasks, state.settings).catch(() => {});
       }
@@ -1092,7 +1101,31 @@ async function handleMessage(message) {
       const ollama = state.settings.ollamaEnabled
         ? await checkOllamaStatus(state.settings.ollamaUrl, state.settings.ollamaModel)
         : { reachable: false, hasModel: false, disabled: true };
-      return { aiNano, ollama };
+      const key = String(state.settings.openrouterApiKey || '').trim();
+      const openrouter = {
+        configured: Boolean(key) || Boolean(state.settings.openrouterUseProxy),
+        mode: key ? 'direct' : state.settings.openrouterUseProxy ? 'proxy' : 'none',
+        model: state.settings.openrouterModel
+      };
+      return {
+        activeProvider: getEffectiveAiProvider(state.settings),
+        aiNano,
+        ollama,
+        openrouter
+      };
+    }
+
+    case 'TEST_OPENROUTER': {
+      const state = await getAllState();
+      const key = payload.apiKey !== undefined ? payload.apiKey : state.settings.openrouterApiKey;
+      const useProxy =
+        payload.useProxy !== undefined
+          ? Boolean(payload.useProxy)
+          : !String(key || '').trim() && Boolean(state.settings.openrouterUseProxy);
+      return await testOpenRouterDecider(key, {
+        useProxy,
+        model: state.settings.openrouterModel
+      });
     }
 
     case 'TEST_NANO': {

@@ -586,3 +586,175 @@ export function reconcileDecision(aiDecision, pageContext, tasks, strictness = '
 
   return out;
 }
+
+export const DECIDER_MODEL_ID = 'perplexity/pplx-decider-v1.3:free';
+
+export const DECIDER_QUESTIONS = Object.freeze({
+  relation: Object.freeze({
+    type: 'choice',
+    instructions: 'Classify how this webpage relates to the active user tasks.',
+    criteria: Object.freeze({
+      directly_supports:
+        'Directly teaches, explains, documents, or runs one of the active user tasks (including social, media, or gaming sites when explicitly named in a task)',
+      reference_or_tool:
+        'Work, school, LMS, portal, documentation, editor, dashboard, or tool supporting the active tasks',
+      neutral_utility:
+        'Search engine, login, or neutral navigation utility without entertainment distraction',
+      unrelated_topic:
+        'Informational or non-entertainment content clearly unrelated to all active tasks',
+      entertainment_or_feed:
+        'Social feed, short-form videos, memes, gaming streams, comics, shopping, or leisure entertainment unrelated to active tasks'
+    })
+  }),
+  on_task: Object.freeze({
+    type: 'noul',
+    instructions:
+      'Does this webpage help the user make progress on an active task or serve as a needed work/study portal/tool or neutral navigation step?',
+    criteria: Object.freeze({
+      true: 'Directly supports an active task, is a needed work/study portal/tool/doc, or is a neutral search/navigation step',
+      false: 'Off-task leisure, entertainment feed, or unrelated subject matter that distracts from the active tasks'
+    })
+  }),
+  distraction_risk: Object.freeze({
+    type: 'score',
+    instructions: 'Rate the distraction risk of this webpage during the user focus session.',
+    criteria: Object.freeze([
+      'Low risk: work, study, reference, or neutral utility',
+      'Medium risk: tangential, mixed, or ambiguous content',
+      'High risk: clear entertainment, feed, game, or off-task distraction'
+    ])
+  })
+});
+
+/**
+ * Builds a clean structured state string for Perplexity Decider v1.3.
+ */
+export function buildDeciderState(pageContext, tasks, tier1Signals = null, options = {}) {
+  const rubric = options?.rubric || null;
+  const rubricLines = [];
+  if (rubric && typeof rubric === 'object') {
+    if (Array.isArray(rubric.needed_topics) && rubric.needed_topics.length > 0) {
+      rubricLines.push(`Topics: ${rubric.needed_topics.join(', ')}`);
+    }
+    if (Array.isArray(rubric.allowed_tools) && rubric.allowed_tools.length > 0) {
+      rubricLines.push(`Allowed tools: ${rubric.allowed_tools.join(', ')}`);
+    }
+    if (Array.isArray(rubric.off_task_distractions) && rubric.off_task_distractions.length > 0) {
+      rubricLines.push(`Off-task: ${rubric.off_task_distractions.join(', ')}`);
+    }
+  }
+
+  const parts = ['ACTIVE USER TASKS:', buildTaskBrief(tasks)];
+  if (rubricLines.length > 0) {
+    parts.push('', 'SESSION RUBRIC:', ...rubricLines);
+  }
+  parts.push('', 'WEBPAGE SIGNALS:', buildPageBrief(pageContext, tier1Signals, { fast: false }));
+  return parts.join('\n');
+}
+
+/**
+ * Builds the OpenRouter /api/alpha/decisions request payload for Decider v1.3.
+ */
+export function buildDeciderRequest(pageContext, tasks, options = {}) {
+  return {
+    model: options.model || DECIDER_MODEL_ID,
+    state: buildDeciderState(pageContext, tasks, options.tier1Signals || null, options),
+    questions: DECIDER_QUESTIONS
+  };
+}
+
+function clampUnit(value, fallback) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(1, num));
+}
+
+/**
+ * Maps calibrated Decider v1.3 choice/noul/score probabilities into a Lockin verdict.
+ */
+export function parseDeciderResponse(
+  responseData,
+  strictness = 'balanced',
+  pageContext = null,
+  _tasks = [],
+  tier1Signals = null
+) {
+  const answers = responseData?.answers;
+  if (!answers || typeof answers !== 'object') return null;
+
+  const rawProbs = answers.relation?.probabilities;
+  const relationProbs = {};
+  for (const rel of VALID_RELATIONS) {
+    relationProbs[rel] = clampUnit(rawProbs?.[rel], 0);
+  }
+
+  let relation =
+    typeof answers.relation?.choice === 'string' && VALID_RELATIONS.includes(answers.relation.choice)
+      ? answers.relation.choice
+      : null;
+
+  if (!relation) {
+    let bestRel = 'neutral_utility';
+    let bestProb = -1;
+    for (const rel of VALID_RELATIONS) {
+      if (relationProbs[rel] > bestProb) {
+        bestProb = relationProbs[rel];
+        bestRel = rel;
+      }
+    }
+    relation = bestRel;
+  }
+
+  const pEntertainment = relationProbs.entertainment_or_feed || 0;
+  const pUnrelated = relationProbs.unrelated_topic || 0;
+  const pNeutral = relationProbs.neutral_utility || 0;
+  const pOnTask = clampUnit(answers.on_task?.noul, 0.5);
+  const rawScore = Number(answers.distraction_risk?.score);
+  const riskScore = Number.isFinite(rawScore) ? Math.max(0, Math.min(2, rawScore)) : 1;
+
+  let relBlockMass;
+  let blockProb;
+  let shouldBlock;
+
+  if (strictness === 'strict') {
+    relBlockMass = pEntertainment + pUnrelated + pNeutral;
+    blockProb = 0.60 * relBlockMass + 0.25 * (1 - pOnTask) + 0.15 * (riskScore / 2);
+    shouldBlock = blockProb >= 0.50 || pEntertainment >= 0.45;
+  } else if (strictness === 'relaxed') {
+    relBlockMass = pEntertainment + 0.25 * pUnrelated;
+    blockProb = 0.65 * relBlockMass + 0.20 * (1 - pOnTask) + 0.15 * (riskScore / 2);
+    shouldBlock = blockProb >= 0.62 || pEntertainment >= 0.60;
+  } else {
+    relBlockMass = pEntertainment + pUnrelated;
+    blockProb = 0.60 * relBlockMass + 0.25 * (1 - pOnTask) + 0.15 * (riskScore / 2);
+    const unknownUncertain =
+      tier1Signals?.domainPrior === 'unknown' &&
+      pEntertainment < 0.55 &&
+      (tier1Signals?.distractionSignal || 0) < 0.22;
+    const threshold = unknownUncertain ? 0.64 : 0.54;
+    shouldBlock = blockProb >= threshold || pEntertainment >= 0.55;
+  }
+
+  const clampedBlockProb = clampUnit(blockProb, 0.5);
+  const verdict = shouldBlock ? 'block' : 'allow';
+  const confidence = Number(
+    Math.max(0.50, Math.min(0.99, verdict === 'block' ? clampedBlockProb : 1 - clampedBlockProb)).toFixed(2)
+  );
+
+  return {
+    verdict,
+    confidence,
+    category: categoryFromRelation(relation, verdict),
+    reason: synthesizeReasonFromRelation(relation, verdict, null, pageContext),
+    relation,
+    matchesTask: pOnTask >= 0.5,
+    pageTopic: null,
+    matchedTask: null,
+    decisionScores: {
+      pOnTask: Number(pOnTask.toFixed(4)),
+      riskScore: Number(riskScore.toFixed(4)),
+      blockProb: Number(clampedBlockProb.toFixed(4)),
+      relationProbs
+    }
+  };
+}

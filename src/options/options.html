@@ -25,30 +25,43 @@
 
         <div class="group-block">
           <div class="group-head">
-            <div>
-              <h3>On-device AI</h3>
-              <div id="nano-status-badge" class="muted-text">Checking</div>
+            <h3>AI</h3>
+            <span id="ai-active-status" class="muted-text">Checking</span>
+          </div>
+
+          <div class="segmented" id="ai-provider-switch">
+            <button type="button" class="seg-item active" data-provider="openrouter">OpenRouter</button>
+            <button type="button" class="seg-item" data-provider="gemini-nano">On-device</button>
+          </div>
+
+          <div id="ai-openrouter-panel" class="group-block">
+            <div class="lb-join-row">
+              <input id="openrouter-key-input" type="password" placeholder="Own API key (optional)" autocomplete="off">
+              <button id="test-openrouter-btn" class="btn btn-secondary" type="button">Test</button>
             </div>
+            <span id="openrouter-progress-text" class="muted-text"></span>
           </div>
 
-          <div class="row-actions">
-            <button id="download-nano-btn" class="btn btn-secondary" type="button">
-              Download
-            </button>
-            <button id="test-nano-btn" class="btn btn-secondary" type="button">
-              Test
-            </button>
-            <span id="nano-progress-text" class="muted-text"></span>
-          </div>
+          <div id="ai-nano-panel" class="group-block hidden">
+            <div class="row-actions">
+              <button id="download-nano-btn" class="btn btn-secondary" type="button">
+                Download
+              </button>
+              <button id="test-nano-btn" class="btn btn-secondary" type="button">
+                Test
+              </button>
+              <span id="nano-progress-text" class="muted-text"></span>
+            </div>
 
-          <details class="setup-help">
-            <summary>Setup</summary>
-            <ol>
-              <li>Open <code>chrome://flags/#optimization-guide-on-device-model</code> and enable bypass perf requirement.</li>
-              <li>Open <code>chrome://flags/#prompt-api-for-gemini-nano</code> and enable it.</li>
-              <li>Relaunch Chrome, inspect <code>chrome://on-device-internals</code> if unavailable, and initialize above.</li>
-            </ol>
-          </details>
+            <details class="setup-help">
+              <summary>Setup</summary>
+              <ol>
+                <li>Open <code>chrome://flags/#optimization-guide-on-device-model</code> and enable bypass perf requirement.</li>
+                <li>Open <code>chrome://flags/#prompt-api-for-gemini-nano</code> and enable it.</li>
+                <li>Relaunch Chrome, inspect <code>chrome://on-device-internals</code> if unavailable, and initialize above.</li>
+              </ol>
+            </details>
+          </div>
         </div>
 
         <div class="group-block divider-top">

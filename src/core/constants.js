@@ -32,7 +32,11 @@ export const STREAK_MILESTONES = Object.freeze([1, 3, 7, 14, 30, 100]);
 
 export const DEFAULT_SETTINGS = Object.freeze({
   strictness: 'balanced', // 'strict' | 'balanced' | 'relaxed'
+  aiProvider: '', // '' (auto) | 'openrouter' | 'gemini-nano'
   preferGeminiNano: true,
+  openrouterApiKey: '',
+  openrouterUseProxy: false,
+  openrouterModel: 'perplexity/pplx-decider-v1.3:free',
   ollamaEnabled: false,
   ollamaUrl: 'http://localhost:11434',
   ollamaModel: 'llama3.2:1b',

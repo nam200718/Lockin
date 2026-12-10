@@ -6,12 +6,21 @@ import { createBadgeSvg } from '../ui/badge-icons.js';
 let selectedBadgeId = null;
 let selectedHistoryDateKey = null;
 let selectedLbWindow = 'weekly';
+let selectedAiProvider = 'openrouter';
+let openrouterUseProxy = true;
+let latestNanoStatus = 'checking';
 let currentLeaderboardMeta = { pendingSyncCount: 0, lastSyncError: '' };
 let liveRefreshTimer = null;
 
 const els = {
   saveToast: document.getElementById('save-toast'),
-  nanoStatusBadge: document.getElementById('nano-status-badge'),
+  aiActiveStatus: document.getElementById('ai-active-status'),
+  aiProviderSwitch: document.getElementById('ai-provider-switch'),
+  aiOpenrouterPanel: document.getElementById('ai-openrouter-panel'),
+  aiNanoPanel: document.getElementById('ai-nano-panel'),
+  openrouterKeyInput: document.getElementById('openrouter-key-input'),
+  testOpenRouterBtn: document.getElementById('test-openrouter-btn'),
+  openrouterProgressText: document.getElementById('openrouter-progress-text'),
   downloadNanoBtn: document.getElementById('download-nano-btn'),
   testNanoBtn: document.getElementById('test-nano-btn'),
   nanoProgressText: document.getElementById('nano-progress-text'),
@@ -84,6 +93,34 @@ function parseDomainLines(raw) {
     .filter(Boolean);
 }
 
+function updateAiProviderUi() {
+  for (const btn of els.aiProviderSwitch.querySelectorAll('.seg-item')) {
+    btn.classList.toggle('active', btn.dataset.provider === selectedAiProvider);
+  }
+  const isOpenRouter = selectedAiProvider === 'openrouter';
+  els.aiOpenrouterPanel.classList.toggle('hidden', !isOpenRouter);
+  els.aiNanoPanel.classList.toggle('hidden', isOpenRouter);
+
+  if (isOpenRouter) {
+    const hasKey = Boolean(els.openrouterKeyInput.value.trim());
+    els.aiActiveStatus.textContent = hasKey
+      ? 'OpenRouter · Own key'
+      : openrouterUseProxy
+        ? 'OpenRouter · Ready'
+        : 'OpenRouter · Key required';
+  } else if (latestNanoStatus === 'available') {
+    els.aiActiveStatus.textContent = 'On-device · Ready';
+  } else if (latestNanoStatus === 'downloadable') {
+    els.aiActiveStatus.textContent = 'On-device · Ready to download';
+  } else if (latestNanoStatus === 'downloading') {
+    els.aiActiveStatus.textContent = 'On-device · Downloading';
+  } else if (latestNanoStatus === 'unavailable') {
+    els.aiActiveStatus.textContent = 'On-device · Unavailable';
+  } else {
+    els.aiActiveStatus.textContent = 'On-device · Checking';
+  }
+}
+
 async function refreshNanoStatus() {
   const pageNano = await checkGeminiNanoStatus();
   let swNano = null;
@@ -95,26 +132,24 @@ async function refreshNanoStatus() {
   }
 
   const nano = swNano || pageNano;
+  latestNanoStatus = nano.status || 'unavailable';
   if (nano.status === 'available') {
-    els.nanoStatusBadge.textContent = 'Ready';
     els.downloadNanoBtn.disabled = true;
     els.downloadNanoBtn.textContent = 'Ready';
     els.testNanoBtn.disabled = false;
   } else if (nano.status === 'downloadable') {
-    els.nanoStatusBadge.textContent = 'Ready to download';
     els.downloadNanoBtn.disabled = false;
     els.downloadNanoBtn.textContent = 'Download';
     els.testNanoBtn.disabled = true;
   } else if (nano.status === 'downloading') {
-    els.nanoStatusBadge.textContent = 'Downloading';
     els.downloadNanoBtn.disabled = true;
     els.testNanoBtn.disabled = true;
   } else {
-    els.nanoStatusBadge.textContent = 'Unavailable';
     els.downloadNanoBtn.disabled = false;
     els.downloadNanoBtn.textContent = 'Retry';
     els.testNanoBtn.disabled = true;
   }
+  updateAiProviderUi();
 }
 
 function updateBadgeDetail(badge) {
@@ -322,6 +357,15 @@ function setFieldValueIfUnfocused(el, nextValue, preserveFocused) {
 }
 
 function renderSettings(settings, { preserveFocused = false } = {}) {
+  openrouterUseProxy = settings.openrouterUseProxy !== false;
+  selectedAiProvider =
+    settings.aiProvider === 'openrouter' || settings.aiProvider === 'gemini-nano'
+      ? settings.aiProvider
+      : String(settings.openrouterApiKey || '').trim() || openrouterUseProxy
+        ? 'openrouter'
+        : 'gemini-nano';
+  setFieldValueIfUnfocused(els.openrouterKeyInput, settings.openrouterApiKey || '', preserveFocused);
+  updateAiProviderUi();
   setFieldValueIfUnfocused(els.strictnessSelect, settings.strictness || 'balanced', preserveFocused);
   setFieldValueIfUnfocused(
     els.defaultModeSelect,
@@ -510,9 +554,50 @@ els.testNanoBtn.addEventListener('click', async () => {
   }
 });
 
+els.aiProviderSwitch.addEventListener('click', async (e) => {
+  const btn = e.target.closest('.seg-item');
+  if (!btn) return;
+  const provider = btn.dataset.provider === 'gemini-nano' ? 'gemini-nano' : 'openrouter';
+  if (provider === selectedAiProvider) return;
+  selectedAiProvider = provider;
+  updateAiProviderUi();
+  const state = await sendAction('UPDATE_SETTINGS', { aiProvider: selectedAiProvider });
+  if (state) {
+    renderSettings(state.settings, { preserveFocused: true });
+    showSavedToast('Saved');
+  }
+});
+
+els.testOpenRouterBtn.addEventListener('click', async () => {
+  els.testOpenRouterBtn.disabled = true;
+  els.openrouterProgressText.textContent = 'Testing';
+  try {
+    const enteredKey = els.openrouterKeyInput.value.trim();
+    const res = await sendAction('TEST_OPENROUTER', {
+      apiKey: enteredKey,
+      useProxy: !enteredKey && openrouterUseProxy
+    });
+    if (!res) {
+      els.openrouterProgressText.textContent = 'Unavailable';
+    } else if (res.ok) {
+      els.openrouterProgressText.textContent = `Ready (${res.latencyMs}ms)`;
+      updateAiProviderUi();
+    } else {
+      els.openrouterProgressText.textContent = res.error || 'Failed';
+    }
+  } catch (err) {
+    els.openrouterProgressText.textContent = err.message;
+  } finally {
+    els.testOpenRouterBtn.disabled = false;
+  }
+});
+
 els.saveAiSettingsBtn.addEventListener('click', async () => {
   const state = await sendAction('UPDATE_SETTINGS', {
+    aiProvider: selectedAiProvider,
     preferGeminiNano: true,
+    openrouterUseProxy: true,
+    openrouterApiKey: els.openrouterKeyInput.value.trim(),
     ollamaEnabled: false,
     strictness: els.strictnessSelect.value,
     defaultMode: els.defaultModeSelect.value === 'pomodoro' ? 'pomodoro' : 'single',

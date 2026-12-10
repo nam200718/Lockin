@@ -2,17 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  DECIDER_MODEL_ID,
+  DECIDER_QUESTIONS,
   FAST_MODEL_RESPONSE_SCHEMA,
   SESSION_RUBRIC_SCHEMA,
   SMALL_MODEL_RESPONSE_SCHEMA,
+  buildDeciderRequest,
+  buildDeciderState,
   buildTaskBrief,
   buildPageBrief,
   buildRubricPrompt,
   buildSmallModelPrompt,
+  parseDeciderResponse,
   parseSessionRubric,
   parseSmallModelOutput,
   reconcileDecision
 } from '../src/classifier/harness.js';
+import { classifyWithOpenRouterDecider } from '../src/classifier/openrouter-decider.js';
 import { getDomainPrior } from '../src/classifier/domain-rules.js';
 import { classifyLocally } from '../src/classifier/local-scorer.js';
 import {
@@ -1399,4 +1405,416 @@ test('buildSmallModelPrompt injects SESSION RUBRIC and pipeline.warmRubric cache
   pipelineB.clearCache();
   await Promise.resolve();
   assert.equal(backingStore, null);
+});
+
+test('buildDeciderState and buildDeciderRequest emit 3 typed heads without chat instructions', () => {
+  const req = buildDeciderRequest(
+    {
+      url: 'https://canvas.instructure.com/courses/101/assignments/42',
+      hostname: 'canvas.instructure.com',
+      title: 'Calculus II - Homework 4'
+    },
+    [{ text: 'Finish calculus homework', completed: false }],
+    {
+      rubric: {
+        needed_topics: ['calculus derivatives'],
+        allowed_tools: ['Canvas LMS'],
+        off_task_distractions: ['gaming streams']
+      }
+    }
+  );
+
+  assert.equal(req.model, DECIDER_MODEL_ID);
+  assert.equal(req.questions, DECIDER_QUESTIONS);
+  assert.equal(req.questions.relation.type, 'choice');
+  assert.equal(req.questions.on_task.type, 'noul');
+  assert.equal(req.questions.distraction_risk.type, 'score');
+  assert.match(req.state, /ACTIVE USER TASKS:/);
+  assert.match(req.state, /SESSION RUBRIC:/);
+  assert.match(req.state, /WEBPAGE SIGNALS:/);
+  assert.equal(/Return JSON now/i.test(req.state), false);
+});
+
+test('parseDeciderResponse calibrates verdicts across balanced, strict, and relaxed modes', () => {
+  const canvasAllow = parseDeciderResponse(
+    {
+      answers: {
+        relation: {
+          choice: 'directly_supports',
+          probabilities: {
+            directly_supports: 0.72,
+            reference_or_tool: 0.25,
+            neutral_utility: 0.02,
+            unrelated_topic: 0.005,
+            entertainment_or_feed: 0.005
+          }
+        },
+        on_task: { noul: 0.98 },
+        distraction_risk: { score: 0.02 }
+      }
+    },
+    'balanced',
+    { hostname: 'canvas.instructure.com' }
+  );
+  assert.equal(canvasAllow.verdict, 'allow');
+  assert.equal(canvasAllow.relation, 'directly_supports');
+  assert.ok(canvasAllow.confidence >= 0.9);
+
+  const ytGamingBlock = parseDeciderResponse(
+    {
+      answers: {
+        relation: {
+          choice: 'entertainment_or_feed',
+          probabilities: {
+            directly_supports: 0.01,
+            reference_or_tool: 0.01,
+            neutral_utility: 0.02,
+            unrelated_topic: 0.04,
+            entertainment_or_feed: 0.92
+          }
+        },
+        on_task: { noul: 0.03 },
+        distraction_risk: { score: 1.97 }
+      }
+    },
+    'balanced',
+    { hostname: 'youtube.com' }
+  );
+  assert.equal(ytGamingBlock.verdict, 'block');
+  assert.equal(ytGamingBlock.relation, 'entertainment_or_feed');
+
+  // Neutral utility allows in balanced/relaxed, blocks in strict
+  const neutralPayload = {
+    answers: {
+      relation: {
+        choice: 'neutral_utility',
+        probabilities: {
+          directly_supports: 0.05,
+          reference_or_tool: 0.15,
+          neutral_utility: 0.75,
+          unrelated_topic: 0.04,
+          entertainment_or_feed: 0.01
+        }
+      },
+      on_task: { noul: 0.65 },
+      distraction_risk: { score: 0.25 }
+    }
+  };
+  assert.equal(parseDeciderResponse(neutralPayload, 'balanced', { hostname: 'google.com' }).verdict, 'allow');
+  assert.equal(parseDeciderResponse(neutralPayload, 'strict', { hostname: 'google.com' }).verdict, 'block');
+
+  // Unknown domain uncertainty floor in balanced mode avoids false positives
+  const uncertainUnknown = parseDeciderResponse(
+    {
+      answers: {
+        relation: {
+          choice: 'unrelated_topic',
+          probabilities: {
+            directly_supports: 0.15,
+            reference_or_tool: 0.25,
+            neutral_utility: 0.10,
+            unrelated_topic: 0.45,
+            entertainment_or_feed: 0.05
+          }
+        },
+        on_task: { noul: 0.40 },
+        distraction_risk: { score: 0.85 }
+      }
+    },
+    'balanced',
+    { hostname: 'obscure-lab.org' },
+    [],
+    { domainPrior: 'unknown', distractionSignal: 0.0 }
+  );
+  assert.equal(uncertainUnknown.verdict, 'allow');
+});
+
+test('pipeline prefers OpenRouter Decider v1.3 when key is set and falls back to Gemini Nano on HTTP 429', async () => {
+  let nanoCalls = 0;
+  const mockEnv = {
+    LanguageModel: {
+      async availability() {
+        return 'available';
+      },
+      async create() {
+        nanoCalls += 1;
+        return {
+          async prompt() {
+            return JSON.stringify({
+              page_topic: 'Calculus video lecture',
+              matched_task: 'Study calculus',
+              relation: 'directly_supports',
+              verdict: 'allow',
+              confidence: 0.91,
+              reason: 'Calculus lecture supports active study task.'
+            });
+          },
+          destroy() {}
+        };
+      }
+    }
+  };
+
+  let fetchCalls = 0;
+  const okFetch = async (url, init) => {
+    fetchCalls += 1;
+    assert.equal(url, 'https://openrouter.ai/api/alpha/decisions');
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, DECIDER_MODEL_ID);
+    assert.ok(body.questions.relation && body.questions.on_task && body.questions.distraction_risk);
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          model: 'perplexity/pplx-decider-v1.3-20261112',
+          answers: {
+            relation: {
+              choice: 'entertainment_or_feed',
+              probabilities: {
+                directly_supports: 0.01,
+                reference_or_tool: 0.01,
+                neutral_utility: 0.01,
+                unrelated_topic: 0.05,
+                entertainment_or_feed: 0.92
+              }
+            },
+            on_task: { noul: 0.02 },
+            distraction_risk: { score: 1.95 }
+          }
+        };
+      }
+    };
+  };
+
+  const pipelineOk = createClassifierPipeline({ env: mockEnv, fetchFn: okFetch });
+  const deciderDecision = await pipelineOk.classifyPage(
+    {
+      url: 'https://www.youtube.com/watch?v=abc123',
+      hostname: 'youtube.com',
+      title: 'INSANE Valorant Clutches'
+    },
+    {
+      tasks: [{ text: 'Study calculus', completed: false }],
+      settings: {
+        openrouterApiKey: 'sk-or-test-key',
+        openrouterModel: DECIDER_MODEL_ID,
+        preferGeminiNano: true,
+        strictness: 'balanced'
+      }
+    }
+  );
+  assert.equal(fetchCalls, 1);
+  assert.equal(nanoCalls, 0);
+  assert.equal(deciderDecision.engine, 'openrouter-decider');
+  assert.equal(deciderDecision.verdict, 'block');
+
+  // Fallback to Gemini Nano on HTTP 429
+  const rateLimitFetch = async () => ({
+    ok: false,
+    status: 429,
+    async json() {
+      return { error: { message: 'Rate limit exceeded' } };
+    }
+  });
+  const pipelineFallback = createClassifierPipeline({ env: mockEnv, fetchFn: rateLimitFetch });
+  const fallbackDecision = await pipelineFallback.classifyPage(
+    {
+      url: 'https://www.youtube.com/watch?v=calc1',
+      hostname: 'youtube.com',
+      title: 'Essence of Derivatives, Chapter 1'
+    },
+    {
+      tasks: [{ text: 'Complete math problem set', completed: false }],
+      settings: {
+        openrouterApiKey: 'sk-or-test-key',
+        openrouterModel: DECIDER_MODEL_ID,
+        preferGeminiNano: true,
+        strictness: 'balanced'
+      }
+    }
+  );
+  assert.equal(nanoCalls, 1);
+  assert.equal(fallbackDecision.engine, 'gemini-nano');
+  assert.equal(fallbackDecision.verdict, 'allow');
+
+  // Direct client diagnostic on missing key
+  let diag = '';
+  const missingKey = await classifyWithOpenRouterDecider(
+    { url: 'https://youtube.com', hostname: 'youtube.com', title: 'Test' },
+    [],
+    { apiKey: '', onDiagnostic: (m) => { diag = m; } }
+  );
+  assert.equal(missingKey, null);
+  assert.match(diag, /not configured/i);
+});
+
+test('explicit aiProvider strictly isolates OpenRouter and On-device Gemini Nano', async () => {
+  let nanoCalls = 0;
+  const mockEnv = {
+    LanguageModel: {
+      async availability() {
+        return 'available';
+      },
+      async create() {
+        nanoCalls += 1;
+        return {
+          async prompt() {
+            return JSON.stringify({
+              page_topic: 'Calculus explanation',
+              matched_task: 'Complete math problem set',
+              relation: 'directly_supports',
+              verdict: 'allow',
+              confidence: 0.9,
+              reason: 'Supports math problem set.'
+            });
+          },
+          destroy() {}
+        };
+      }
+    }
+  };
+
+  let openRouterCalls = 0;
+  const failFetch = async () => {
+    openRouterCalls += 1;
+    return {
+      ok: false,
+      status: 429,
+      async json() {
+        return { error: { message: 'Rate limited' } };
+      }
+    };
+  };
+
+  const p = createClassifierPipeline({ env: mockEnv, fetchFn: failFetch });
+
+  // Explicit aiProvider='openrouter': never falls back to Gemini Nano on HTTP 429
+  const orOnly = await p.classifyPage(
+    {
+      url: 'https://www.youtube.com/watch?v=deriv1',
+      hostname: 'youtube.com',
+      title: 'Essence of Derivatives, Chapter 1'
+    },
+    {
+      tasks: [{ text: 'Complete math problem set', completed: false }],
+      settings: {
+        aiProvider: 'openrouter',
+        openrouterApiKey: 'sk-or-test-key',
+        openrouterModel: DECIDER_MODEL_ID,
+        preferGeminiNano: true,
+        strictness: 'balanced'
+      },
+      bypassCache: true
+    }
+  );
+  assert.equal(openRouterCalls, 1);
+  assert.equal(nanoCalls, 0);
+  assert.match(orOnly.aiError || '', /Rate limited/i);
+
+  // Explicit aiProvider='gemini-nano': never calls OpenRouter even when key is present
+  const nanoOnly = await p.classifyPage(
+    {
+      url: 'https://www.youtube.com/watch?v=deriv2',
+      hostname: 'youtube.com',
+      title: 'Essence of Derivatives, Chapter 2'
+    },
+    {
+      tasks: [{ text: 'Complete math problem set', completed: false }],
+      settings: {
+        aiProvider: 'gemini-nano',
+        openrouterApiKey: 'sk-or-test-key',
+        openrouterModel: DECIDER_MODEL_ID,
+        preferGeminiNano: true,
+        strictness: 'balanced'
+      },
+      bypassCache: true
+    }
+  );
+  assert.equal(openRouterCalls, 1);
+  assert.equal(nanoCalls, 1);
+  assert.equal(nanoOnly.engine, 'gemini-nano');
+  assert.equal(nanoOnly.verdict, 'allow');
+});
+
+test('OpenRouter Decider routes through Supabase proxy when useProxy=true and no direct key is set', async () => {
+  const seen = [];
+  const mockFetch = async (url, init) => {
+    seen.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          model: 'perplexity/pplx-decider-v1.3-20261112',
+          answers: {
+            relation: {
+              choice: 'directly_supports',
+              probabilities: {
+                directly_supports: 0.85,
+                reference_or_tool: 0.12,
+                neutral_utility: 0.01,
+                unrelated_topic: 0.01,
+                entertainment_or_feed: 0.01
+              }
+            },
+            on_task: { noul: 0.96 },
+            distraction_risk: { score: 0.05 }
+          }
+        };
+      }
+    };
+  };
+
+  const p = createClassifierPipeline({ fetchFn: mockFetch });
+  const proxyRes = await p.classifyPage(
+    {
+      url: 'https://www.youtube.com/watch?v=calc1',
+      hostname: 'youtube.com',
+      title: 'Essence of Derivatives, Chapter 1'
+    },
+    {
+      tasks: [{ text: 'Complete math problem set', completed: false }],
+      settings: {
+        aiProvider: 'openrouter',
+        openrouterApiKey: '',
+        openrouterUseProxy: true,
+        openrouterModel: DECIDER_MODEL_ID,
+        strictness: 'balanced'
+      },
+      bypassCache: true
+    }
+  );
+
+  assert.equal(proxyRes.engine, 'openrouter-decider');
+  assert.equal(proxyRes.verdict, 'allow');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, 'https://aqezrtdvpiopqmuogsem.supabase.co/functions/v1/decider');
+  assert.equal(Boolean(seen[0].headers.apikey), true);
+  assert.equal(seen[0].headers.Authorization, undefined);
+  assert.equal(seen[0].body.model, undefined);
+
+  // Direct key overrides proxy and sends Authorization header to OpenRouter directly
+  await p.classifyPage(
+    {
+      url: 'https://www.youtube.com/watch?v=calc2',
+      hostname: 'youtube.com',
+      title: 'Essence of Integrals, Chapter 2'
+    },
+    {
+      tasks: [{ text: 'Complete math problem set', completed: false }],
+      settings: {
+        aiProvider: 'openrouter',
+        openrouterApiKey: 'sk-or-direct-test',
+        openrouterUseProxy: true,
+        openrouterModel: DECIDER_MODEL_ID,
+        strictness: 'balanced'
+      },
+      bypassCache: true
+    }
+  );
+
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].url, 'https://openrouter.ai/api/alpha/decisions');
+  assert.equal(seen[1].headers.Authorization, 'Bearer sk-or-direct-test');
 });

@@ -11,6 +11,7 @@ import {
   classifyWithOllama,
   generateSessionRubric
 } from './local-ai.js';
+import { classifyWithOpenRouterDecider } from './openrouter-decider.js';
 import { reconcileDecision } from './harness.js';
 
 function hasMeaningfulPageTitle(title, hostname, url) {
@@ -74,6 +75,12 @@ function isQueryDrivenUrl(urlString) {
   } catch {
     return false;
   }
+}
+
+function resolveAiProvider(settings) {
+  if (settings?.aiProvider === 'openrouter') return 'openrouter';
+  if (settings?.aiProvider === 'gemini-nano') return 'gemini-nano';
+  return '';
 }
 
 function buildHostCacheKey(hostname, tasks, settings) {
@@ -166,7 +173,7 @@ export function createClassifierPipeline(deps = {}) {
 
   async function warmRubric(tasks, rawSettings = {}) {
     const settings = { ...DEFAULT_SETTINGS, ...rawSettings };
-    if (!settings.preferGeminiNano) return null;
+    if (resolveAiProvider(settings) === 'openrouter' || !settings.preferGeminiNano) return null;
     const taskKey = hashTasks(tasks);
     if (taskKey === 'none') return null;
 
@@ -310,16 +317,43 @@ export function createClassifierPipeline(deps = {}) {
       engine: tier1.engine
     };
 
-    // Tier 2: On-device LLM when Tier 1 flags ambiguous/dual-use content
+    // Tier 2: Strict provider routing when aiProvider is set; auto fallback when unset
+    const provider = resolveAiProvider(settings);
+    const hasOpenRouterDirect = Boolean(String(settings.openrouterApiKey || '').trim());
+    const useOpenRouterProxy = !hasOpenRouterDirect && Boolean(settings.openrouterUseProxy);
+    const hasOpenRouterAccess = hasOpenRouterDirect || useOpenRouterProxy;
+    const allowOpenRouter = provider === 'openrouter' || (provider === '' && hasOpenRouterAccess);
+    const allowGeminiNano =
+      provider === 'gemini-nano' || (provider === '' && Boolean(settings.preferGeminiNano));
+    const allowOllama = provider === '' && Boolean(settings.ollamaEnabled);
     const aiConfigured =
-      !options.localOnly && (Boolean(settings.preferGeminiNano) || Boolean(settings.ollamaEnabled));
+      !options.localOnly && (allowOpenRouter || allowGeminiNano || allowOllama);
     const aiAttempted = Boolean(tier1.needsAI && aiConfigured);
     let aiResult = null;
     let aiError = null;
 
     if (aiAttempted) {
       const activeRubric = options.rubric || rubricCacheMap.get(hashTasks(tasks)) || null;
-      if (settings.preferGeminiNano) {
+      if (allowOpenRouter) {
+        if (hasOpenRouterAccess) {
+          aiResult = await classifyWithOpenRouterDecider(pageContext, tasks, {
+            apiKey: settings.openrouterApiKey,
+            useProxy: useOpenRouterProxy,
+            model: settings.openrouterModel,
+            strictness: settings.strictness,
+            tier1Signals: tier1.signals,
+            rubric: activeRubric,
+            fetchFn,
+            onDiagnostic: (msg) => {
+              aiError = msg;
+            }
+          });
+        } else {
+          aiError = 'OpenRouter API key is not configured.';
+        }
+      }
+
+      if (!aiResult && allowGeminiNano && settings.preferGeminiNano) {
         aiResult = await classifyWithGeminiNano(pageContext, tasks, {
           strictness: settings.strictness,
           tier1Signals: tier1.signals,
@@ -332,7 +366,7 @@ export function createClassifierPipeline(deps = {}) {
         });
       }
 
-      if (!aiResult && settings.ollamaEnabled) {
+      if (!aiResult && allowOllama) {
         aiResult = await classifyWithOllama(pageContext, tasks, {
           endpoint: settings.ollamaUrl,
           model: settings.ollamaModel,
@@ -347,8 +381,10 @@ export function createClassifierPipeline(deps = {}) {
 
       if (aiResult) {
         finalDecision =
-          reconcileDecision(aiResult, pageContext, tasks, settings.strictness, tier1.signals) ||
-          aiResult;
+          aiResult.engine === 'openrouter-decider'
+            ? aiResult
+            : (reconcileDecision(aiResult, pageContext, tasks, settings.strictness, tier1.signals) ||
+                aiResult);
       } else if (aiError) {
         finalDecision = {
           ...finalDecision,
