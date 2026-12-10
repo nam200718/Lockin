@@ -22,18 +22,37 @@ import {
   appendDecision,
   clearRecentDecisions,
   getAllState,
+  saveBadges,
+  saveLeaderboardDevice,
+  saveLeaderboardState,
   saveSession,
   saveSettings,
   saveStreak,
   saveTasks
 } from '../core/storage.js';
+import {
+  awardBadgesForStreak,
+  createInitialBadgesState,
+  getBadgeShowcase
+} from '../core/badges.js';
+import {
+  createLeaderboardClient,
+  generateLeaderboardIdentity
+} from '../core/leaderboard.js';
 import { getDomainPrior, isSystemOrInternalUrl, normalizeHostname } from '../classifier/domain-rules.js';
-import { checkGeminiNanoStatus, checkOllamaStatus } from '../classifier/local-ai.js';
+import {
+  checkGeminiNanoStatus,
+  checkOllamaStatus,
+  resetGeminiNanoSessions,
+  testGeminiNanoInference
+} from '../classifier/local-ai.js';
 import { createClassifierPipeline } from '../classifier/pipeline.js';
 
 const pipeline = createClassifierPipeline();
+const leaderboardClient = createLeaderboardClient();
 const inFlightTabs = new Map();
 const lastEvaluatedKeyByTab = new Map();
+const pendingReevalTabs = new Set();
 
 function getBlockedPageUrl(details) {
   const base = chrome.runtime.getURL('src/blocked/blocked.html');
@@ -90,6 +109,15 @@ async function notifyUser(id, title, message) {
   }
 }
 
+async function ensureLeaderboardDevice(existing) {
+  if (existing?.deviceId && existing?.publicKeyJwk && existing?.privateKeyJwk) {
+    return existing;
+  }
+  const fresh = await generateLeaderboardIdentity();
+  await saveLeaderboardDevice(fresh);
+  return fresh;
+}
+
 /**
  * Synchronizes active session lifecycle: handles completion + streak credit on expiry,
  * as well as Pomodoro phase transitions (Focus <-> Break temporary unblocking).
@@ -115,23 +143,54 @@ async function syncSessionLifecycle(now = Date.now()) {
       now
     );
 
+    const { newlyAwarded, badgesState } = awardBadgesForStreak(
+      nextStreak,
+      state.badges,
+      now
+    );
+
     await saveSession(completed);
     await saveStreak(nextStreak);
+    if (newlyAwarded.length > 0) {
+      await saveBadges(badgesState);
+    }
     await syncAlarmsForSession(null, now);
     await updateBadge(null, now);
     lastEvaluatedKeyByTab.clear();
+
+    if (state.leaderboard?.optedIn && state.leaderboardDevice && session.remoteSessionId) {
+      try {
+        await leaderboardClient.completeRemoteSession(state.leaderboardDevice, {
+          sessionId: session.remoteSessionId
+        });
+      } catch {
+        // Non-blocking: local session & streak never fail if offline
+      }
+    }
 
     const effective = getEffectiveStreak(nextStreak, now);
     const roundsMsg = session.mode === 'pomodoro' && session.pomodoroConfig
       ? `Completed all ${session.pomodoroConfig.cycles} Pomodoro rounds (${focusMins}m focus).`
       : `You stayed focused for ${focusMins} min.`;
+    let badgeMsg = '';
+    if (newlyAwarded.length > 0) {
+      const topBadge = newlyAwarded[newlyAwarded.length - 1];
+      badgeMsg = topBadge.isFirstUnlock
+        ? ` Unlocked ${topBadge.label} badge.`
+        : ` Earned ${topBadge.label} badge (×${topBadge.timesEarned}).`;
+    }
     await notifyUser(
       `focus-complete-${completed.id}`,
       'Focus Session Complete!',
-      `${roundsMsg} Current streak: ${effective.currentStreak} day${effective.currentStreak === 1 ? '' : 's'}!`
+      `${roundsMsg} Current streak: ${effective.currentStreak} day${effective.currentStreak === 1 ? '' : 's'}.${badgeMsg}`
     );
 
-    return { ...state, session: completed, streak: nextStreak };
+    return {
+      ...state,
+      session: completed,
+      streak: nextStreak,
+      badges: badgesState
+    };
   }
 
   const phase = getActivePhase(session, now);
@@ -172,17 +231,69 @@ async function extractPageMetadata(tabId) {
     const results = await chrome.scripting.executeScript({
       target: { tabId },
       func: () => {
+        const readMeta = (selector) =>
+          (document.querySelector(selector)?.getAttribute('content') || '').trim();
+
         const title = document.title || '';
-        const metaDesc = document.querySelector('meta[name="description"]')?.getAttribute('content') ||
-          document.querySelector('meta[property="og:description"]')?.getAttribute('content') ||
-          '';
-        const headings = Array.from(document.querySelectorAll('h1, h2'))
-          .slice(0, 5)
-          .map((el) => (el.innerText || '').trim())
-          .filter(Boolean);
-        const rawBody = document.body?.innerText || '';
-        const snippet = rawBody.replace(/\s+/g, ' ').trim().slice(0, 400);
-        return { title, description: metaDesc, headings, snippet };
+        const ogTitle = readMeta('meta[property="og:title"]');
+        const siteName = readMeta('meta[property="og:site_name"]');
+        const ogType = readMeta('meta[property="og:type"]');
+        const author =
+          readMeta('meta[name="author"]') ||
+          readMeta('meta[property="article:author"]') ||
+          (document.querySelector('#owner-name')?.innerText || '').trim();
+        const keywords = readMeta('meta[name="keywords"]');
+        const metaDesc =
+          readMeta('meta[name="description"]') ||
+          readMeta('meta[property="og:description"]');
+
+        const headingEls = document.querySelectorAll(
+          'main h1, main h2, article h1, article h2, h1, h2'
+        );
+        const headingSet = new Set();
+        for (const el of headingEls) {
+          const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+          if (text && !headingSet.has(text)) {
+            headingSet.add(text);
+            if (headingSet.size >= 5) break;
+          }
+        }
+        const headings = Array.from(headingSet);
+
+        const contentRoot =
+          document.querySelector('main, article, [role="main"], #primary-inner, .post-content') ||
+          document.body;
+        let rawBody = '';
+        if (contentRoot) {
+          const skipSelector =
+            'nav, header, footer, aside, script, style, noscript, [role="dialog"], [aria-modal="true"], [hidden], [aria-hidden="true"]';
+          const blockTexts = [];
+          const blocks = contentRoot.querySelectorAll('h1, h2, h3, p, li');
+          for (const el of blocks) {
+            if (el.closest(skipSelector)) continue;
+            const style = globalThis.getComputedStyle ? globalThis.getComputedStyle(el) : null;
+            if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+            const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (text) blockTexts.push(text);
+          }
+          rawBody = blockTexts.join(' ');
+          if (rawBody.length < 40) {
+            rawBody = contentRoot.innerText || '';
+          }
+        }
+        const snippet = rawBody.replace(/\s+/g, ' ').trim().slice(0, 420);
+
+        return {
+          title,
+          ogTitle,
+          siteName,
+          ogType,
+          author,
+          keywords,
+          description: metaDesc,
+          headings,
+          snippet
+        };
       }
     });
     return results?.[0]?.result || null;
@@ -209,6 +320,9 @@ async function evaluateTab(tab, options = {}) {
   }
 
   if (inFlightTabs.has(tab.id)) {
+    if (options.phase !== 'loading') {
+      pendingReevalTabs.add(tab.id);
+    }
     return;
   }
   inFlightTabs.set(tab.id, true);
@@ -231,6 +345,11 @@ async function evaluateTab(tab, options = {}) {
       url: tab.url,
       hostname,
       title: tab.title || '',
+      ogTitle: '',
+      siteName: '',
+      ogType: '',
+      author: '',
+      keywords: '',
       description: '',
       headings: [],
       snippet: ''
@@ -242,6 +361,11 @@ async function evaluateTab(tab, options = {}) {
         pageContext = {
           ...pageContext,
           title: domMeta.title || pageContext.title,
+          ogTitle: domMeta.ogTitle || '',
+          siteName: domMeta.siteName || '',
+          ogType: domMeta.ogType || '',
+          author: domMeta.author || '',
+          keywords: domMeta.keywords || '',
           description: domMeta.description || '',
           headings: domMeta.headings || [],
           snippet: domMeta.snippet || ''
@@ -270,6 +394,11 @@ async function evaluateTab(tab, options = {}) {
       reason: decision.reason,
       category: decision.category,
       engine: decision.engine,
+      ...(decision.pageTopic ? { pageTopic: decision.pageTopic } : {}),
+      ...(decision.matchedTask ? { matchedTask: decision.matchedTask } : {}),
+      ...(decision.relation ? { relation: decision.relation } : {}),
+      ...(decision.reconciled ? { reconciled: decision.reconciled } : {}),
+      ...(decision.aiError ? { aiError: decision.aiError } : {}),
       timestamp: decision.timestamp
     });
 
@@ -281,6 +410,7 @@ async function evaluateTab(tab, options = {}) {
     await saveSession(latestSession);
 
     if (decision.verdict === 'block') {
+      lastEvaluatedKeyByTab.delete(tab.id);
       const blockedUrl = getBlockedPageUrl({
         url: tab.url,
         title: pageContext.title || hostname,
@@ -294,6 +424,17 @@ async function evaluateTab(tab, options = {}) {
     // Tab may have closed mid-evaluation
   } finally {
     inFlightTabs.delete(tab.id);
+    if (pendingReevalTabs.has(tab.id)) {
+      pendingReevalTabs.delete(tab.id);
+      try {
+        const latestTab = await chrome.tabs.get(tab.id);
+        if (latestTab && latestTab.url && !isSystemOrInternalUrl(latestTab.url)) {
+          await evaluateTab(latestTab, { phase: 'complete' });
+        }
+      } catch {
+        // Tab closed before queued re-evaluation
+      }
+    }
   }
 }
 
@@ -318,6 +459,8 @@ async function buildUiPayload() {
   const recentDays = getRecentDaysActivity(state.streak, 7, now);
   const history14Days = getRecentDaysActivity(state.streak, 14, now);
   const activeSession = isSessionActive(state.session, now) ? state.session : null;
+  const badges = getBadgeShowcase(state.badges, effectiveStreak);
+  const unlockedBadgeCount = badges.filter((b) => b.unlocked).length;
 
   return {
     session: activeSession,
@@ -329,6 +472,12 @@ async function buildUiPayload() {
     effectiveStreak,
     recentDays,
     history14Days,
+    badges,
+    unlockedBadgeCount,
+    leaderboard: {
+      optedIn: Boolean(state.leaderboard?.optedIn),
+      handle: String(state.leaderboard?.handle || '')
+    },
     settings: state.settings,
     recentDecisions: state.recentDecisions,
     aiNano,
@@ -370,11 +519,18 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (!tab || !tab.url || isSystemOrInternalUrl(tab.url)) return;
+  if (!tab || !tab.url) return;
+  if (isSystemOrInternalUrl(tab.url)) {
+    lastEvaluatedKeyByTab.delete(tabId);
+    return;
+  }
 
-  if (changeInfo.status === 'loading') {
+  if (changeInfo.status === 'loading' || tab.status === 'loading') {
     evaluateTab(tab, { phase: 'loading' });
-  } else if (changeInfo.status === 'complete' || changeInfo.title || changeInfo.url) {
+  } else if (
+    changeInfo.status === 'complete' ||
+    (tab.status === 'complete' && (changeInfo.title || changeInfo.url))
+  ) {
     evaluateTab(tab, { phase: 'complete' });
   }
 });
@@ -393,6 +549,7 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   inFlightTabs.delete(tabId);
   lastEvaluatedKeyByTab.delete(tabId);
+  pendingReevalTabs.delete(tabId);
 });
 
 // --- Message API for Popup, Blocked Page, and Options ---
@@ -425,6 +582,10 @@ async function handleMessage(message) {
       const nextTasks = [...state.tasks, newTask];
       await saveTasks(nextTasks);
       pipeline.clearCache();
+      lastEvaluatedKeyByTab.clear();
+      if (isBlockingEnforced(state.session)) {
+        await evaluateAllOpenTabs();
+      }
       return await buildUiPayload();
     }
 
@@ -435,6 +596,10 @@ async function handleMessage(message) {
       );
       await saveTasks(nextTasks);
       pipeline.clearCache();
+      lastEvaluatedKeyByTab.clear();
+      if (isBlockingEnforced(state.session)) {
+        await evaluateAllOpenTabs();
+      }
       return await buildUiPayload();
     }
 
@@ -451,6 +616,10 @@ async function handleMessage(message) {
       const nextTasks = state.tasks.filter((t) => t.id !== payload.taskId);
       await saveTasks(nextTasks);
       pipeline.clearCache();
+      lastEvaluatedKeyByTab.clear();
+      if (isBlockingEnforced(state.session)) {
+        await evaluateAllOpenTabs();
+      }
       return await buildUiPayload();
     }
 
@@ -473,7 +642,7 @@ async function handleMessage(message) {
         throw new Error(check.reason);
       }
 
-      const newSession = createSession({
+      let newSession = createSession({
         tasks: state.tasks,
         mode: payload.mode || 'single',
         durationMinutes: payload.durationMinutes,
@@ -481,11 +650,26 @@ async function handleMessage(message) {
         now
       });
 
+      if (state.leaderboard?.optedIn && state.leaderboardDevice) {
+        try {
+          const remote = await leaderboardClient.startRemoteSession(state.leaderboardDevice, {
+            mode: newSession.mode,
+            plannedFocusMinutes: newSession.focusMinutes
+          });
+          if (remote?.sessionId) {
+            newSession = { ...newSession, remoteSessionId: remote.sessionId };
+          }
+        } catch {
+          // Non-blocking: offline focus sessions still proceed
+        }
+      }
+
       await clearRecentDecisions();
       await saveSession(newSession);
       await syncAlarmsForSession(newSession, now);
       await updateBadge(newSession, now);
       pipeline.clearCache();
+      resetGeminiNanoSessions();
       lastEvaluatedKeyByTab.clear();
 
       // Immediately block any already-open distracting tabs
@@ -531,6 +715,16 @@ async function handleMessage(message) {
       await updateBadge(null, now);
       lastEvaluatedKeyByTab.clear();
 
+      if (state.leaderboard?.optedIn && state.leaderboardDevice && state.session.remoteSessionId) {
+        try {
+          await leaderboardClient.stopRemoteSession(state.leaderboardDevice, {
+            sessionId: state.session.remoteSessionId
+          });
+        } catch {
+          // Ignore network errors on stop
+        }
+      }
+
       return await buildUiPayload();
     }
 
@@ -564,6 +758,7 @@ async function handleMessage(message) {
         ...payload
       });
       pipeline.clearCache();
+      resetGeminiNanoSessions();
       lastEvaluatedKeyByTab.clear();
       if (isSessionActive(state.session)) {
         await evaluateAllOpenTabs();
@@ -606,13 +801,66 @@ async function handleMessage(message) {
       return { aiNano, ollama };
     }
 
+    case 'TEST_NANO': {
+      return await testGeminiNanoInference();
+    }
+
     case 'TEST_OLLAMA': {
-      return await checkOllamaStatus(payload.ollamaUrl, payload.ollamaModel);
+      return await checkOllamaStatus(
+        payload.ollamaUrl,
+        payload.ollamaModel,
+        globalThis.fetch,
+        { probeInference: true }
+      );
+    }
+
+    case 'LEADERBOARD_JOIN': {
+      const state = await getAllState();
+      const identity = await ensureLeaderboardDevice(state.leaderboardDevice);
+      const res = await leaderboardClient.register(identity, payload.handle);
+      await saveLeaderboardState({ optedIn: true, handle: res.handle });
+      const board = await leaderboardClient.fetchLeaderboard(identity, payload.window || 'weekly');
+      return { uiState: await buildUiPayload(), board };
+    }
+
+    case 'LEADERBOARD_UPDATE_HANDLE': {
+      const state = await getAllState();
+      if (!state.leaderboard?.optedIn || !state.leaderboardDevice) {
+        throw new Error('Join the leaderboard first.');
+      }
+      const res = await leaderboardClient.updateHandle(state.leaderboardDevice, payload.handle);
+      await saveLeaderboardState({ optedIn: true, handle: res.handle });
+      return await buildUiPayload();
+    }
+
+    case 'LEADERBOARD_FETCH': {
+      const state = await getAllState();
+      if (!state.leaderboard?.optedIn || !state.leaderboardDevice) {
+        throw new Error('Join the leaderboard first.');
+      }
+      return await leaderboardClient.fetchLeaderboard(state.leaderboardDevice, payload.window || 'weekly');
+    }
+
+    case 'LEADERBOARD_LEAVE': {
+      const state = await getAllState();
+      if (state.leaderboardDevice) {
+        try {
+          await leaderboardClient.deleteAccount(state.leaderboardDevice);
+        } catch (err) {
+          // Allow local opt-out if device was already removed on server
+          if (!String(err?.message || '').includes('not registered')) {
+            throw err;
+          }
+        }
+      }
+      await saveLeaderboardState({ optedIn: false, handle: '' });
+      return await buildUiPayload();
     }
 
     case 'RESET_STATS': {
       const fresh = createInitialStreakState();
       await saveStreak(fresh);
+      await saveBadges(createInitialBadgesState());
       await clearRecentDecisions();
       return await buildUiPayload();
     }

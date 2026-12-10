@@ -39,6 +39,9 @@
             <button id="download-nano-btn" class="btn btn-secondary" type="button">
               Download Gemini Nano
             </button>
+            <button id="test-nano-btn" class="btn btn-secondary" type="button">
+              Test Gemini Nano
+            </button>
             <span id="nano-progress-text" class="muted-text"></span>
           </div>
 
@@ -47,38 +50,9 @@
             <ol>
               <li>Open <code>chrome://flags/#optimization-guide-on-device-model</code> and enable bypass perf requirement.</li>
               <li>Open <code>chrome://flags/#prompt-api-for-gemini-nano</code> and enable it.</li>
-              <li>Relaunch Chrome and initialize Gemini Nano above.</li>
+              <li>Relaunch Chrome, inspect <code>chrome://on-device-internals</code> if unavailable, and initialize above.</li>
             </ol>
           </details>
-        </div>
-
-        <div class="group-block divider-top">
-          <div class="group-head">
-            <div>
-              <h3>Local Ollama</h3>
-              <div class="muted-text">Optional local server fallback</div>
-            </div>
-            <label class="toggle-wrap">
-              <input id="ollama-enabled-checkbox" type="checkbox">
-              <span>Enable Ollama</span>
-            </label>
-          </div>
-
-          <div class="form-grid">
-            <label class="field">
-              <span>Endpoint URL</span>
-              <input id="ollama-url-input" type="url" placeholder="Endpoint URL">
-            </label>
-            <label class="field">
-              <span>Model name</span>
-              <input id="ollama-model-input" type="text" placeholder="Model name">
-            </label>
-          </div>
-
-          <div class="row-actions">
-            <button id="test-ollama-btn" class="btn btn-secondary" type="button">Test connection</button>
-            <span id="ollama-test-result" class="muted-text"></span>
-          </div>
         </div>
 
         <div class="group-block divider-top">
@@ -170,8 +144,12 @@
         </div>
 
         <div class="group-block divider-top">
-          <h3>Milestones</h3>
-          <div id="milestones-row" class="milestones-row tabular"></div>
+          <div class="group-head">
+            <h3>Streak badges</h3>
+            <span id="badge-count-meta" class="muted-text tabular">0 of 6 unlocked</span>
+          </div>
+          <div id="badges-grid" class="badges-grid tabular"></div>
+          <div id="badge-detail-bar" class="badge-detail-bar hidden"></div>
         </div>
 
         <div class="group-block divider-top">
@@ -181,6 +159,54 @@
 
         <div class="group-actions end">
           <button id="reset-stats-btn" class="btn btn-danger-outline" type="button">Reset history</button>
+        </div>
+
+        <div class="group-block divider-top">
+          <div class="group-head">
+            <h3>Leaderboard</h3>
+            <span id="lb-current-handle" class="muted-text hidden"></span>
+          </div>
+
+          <div id="lb-join-panel" class="lb-join-panel">
+            <p class="muted-text lb-privacy-note">
+              Opt-in only. Shares handle, focus minutes, streak, and badge count.
+            </p>
+            <div class="lb-join-row">
+              <input id="lb-handle-input" type="text" maxlength="24" placeholder="Handle" autocomplete="off">
+              <button id="lb-join-btn" class="btn btn-primary" type="button">Join</button>
+            </div>
+          </div>
+
+          <div id="lb-board-panel" class="lb-board-panel hidden">
+            <div class="lb-controls-row">
+              <div class="segmented lb-window-switch" id="lb-window-switch">
+                <button type="button" class="seg-item" data-window="daily">Daily</button>
+                <button type="button" class="seg-item active" data-window="weekly">Weekly</button>
+                <button type="button" class="seg-item" data-window="alltime">All time</button>
+              </div>
+              <div class="row-actions">
+                <button id="lb-refresh-btn" class="btn btn-secondary" type="button">Refresh</button>
+                <button id="lb-leave-btn" class="btn btn-ghost" type="button">Leave</button>
+              </div>
+            </div>
+
+            <div class="lb-table-wrap">
+              <table id="lb-table" class="lb-table tabular">
+                <thead>
+                  <tr>
+                    <th>Rank</th>
+                    <th>Handle</th>
+                    <th>Focus</th>
+                    <th>Streak</th>
+                    <th>Badges</th>
+                  </tr>
+                </thead>
+                <tbody id="lb-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="lb-status-msg" class="muted-text hidden"></div>
         </div>
 
         <div class="group-block divider-top">

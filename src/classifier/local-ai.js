@@ -1,8 +1,21 @@
+import {
+  SMALL_MODEL_RESPONSE_SCHEMA,
+  buildSmallModelPrompt,
+  parseSmallModelOutput
+} from './harness.js';
+
 /**
  * Tier 2: Zero-cloud-bill on-device LLM integrations.
  * 1. Chrome Built-in AI (Gemini Nano via globalThis.LanguageModel or legacy globalThis.ai.languageModel)
  * 2. Optional local Ollama server (http://localhost:11434)
  */
+
+const NANO_IO_OPTIONS = Object.freeze({
+  expectedInputs: [{ type: 'text', languages: ['en'] }],
+  expectedOutputs: [{ type: 'text', languages: ['en'] }]
+});
+
+const nanoBaseSessions = new WeakMap();
 
 function getLanguageModelProvider(env = globalThis) {
   if (env?.LanguageModel && typeof env.LanguageModel.availability === 'function') {
@@ -12,6 +25,45 @@ function getLanguageModelProvider(env = globalThis) {
     return { api: 'ai.languageModel', provider: env.ai.languageModel };
   }
   return { api: null, provider: null };
+}
+
+function getProviderSessionMap(provider) {
+  let map = nanoBaseSessions.get(provider);
+  if (!map) {
+    map = new Map();
+    nanoBaseSessions.set(provider, map);
+  }
+  return map;
+}
+
+/**
+ * Destroys and clears any cached warm Gemini Nano base sessions.
+ */
+export function resetGeminiNanoSessions(env = globalThis) {
+  const { provider } = getLanguageModelProvider(env);
+  if (!provider) return;
+  const map = nanoBaseSessions.get(provider);
+  if (!map) return;
+  for (const session of map.values()) {
+    if (session && typeof session.destroy === 'function') {
+      try {
+        session.destroy();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+  map.clear();
+}
+
+function getUnavailableNanoMessage(status) {
+  if (status === 'downloadable') {
+    return 'Gemini Nano is not downloaded yet. Click Download Gemini Nano in Settings.';
+  }
+  if (status === 'downloading') {
+    return 'Gemini Nano is currently downloading.';
+  }
+  return 'Gemini Nano is unavailable in this Chrome profile or service worker.';
 }
 
 /**
@@ -27,7 +79,12 @@ export async function checkGeminiNanoStatus(env = globalThis) {
 
   try {
     if (typeof provider.availability === 'function') {
-      const status = await provider.availability();
+      let status;
+      try {
+        status = await provider.availability(NANO_IO_OPTIONS);
+      } catch {
+        status = await provider.availability();
+      }
       return {
         supported: status !== 'unavailable' && status !== 'no',
         status: normalizeAvailabilityString(status),
@@ -70,21 +127,28 @@ export async function downloadGeminiNano(onProgress, env = globalThis) {
     throw new Error('Chrome Built-in AI (LanguageModel API) is not supported in this browser.');
   }
 
+  const createOptions = {
+    initialPrompts: [
+      { role: 'system', content: 'You classify websites as work or distraction.' }
+    ],
+    monitor(m) {
+      if (typeof onProgress === 'function' && m && typeof m.addEventListener === 'function') {
+        m.addEventListener('downloadprogress', (e) => {
+          const ratio = e.total > 0 ? e.loaded / e.total : e.loaded || 0;
+          onProgress(Math.max(0, Math.min(1, ratio)));
+        });
+      }
+    }
+  };
+
   let session = null;
   try {
-    session = await provider.create({
-      initialPrompts: [
-        { role: 'system', content: 'You classify websites as work or distraction.' }
-      ],
-      monitor(m) {
-        if (typeof onProgress === 'function' && m && typeof m.addEventListener === 'function') {
-          m.addEventListener('downloadprogress', (e) => {
-            const ratio = e.total > 0 ? e.loaded / e.total : e.loaded || 0;
-            onProgress(Math.max(0, Math.min(1, ratio)));
-          });
-        }
-      }
-    });
+    try {
+      session = await provider.create({ ...createOptions, ...NANO_IO_OPTIONS });
+    } catch (err) {
+      if (err?.name === 'NotAllowedError') throw err;
+      session = await provider.create(createOptions);
+    }
     return { ok: true };
   } finally {
     if (session && typeof session.destroy === 'function') {
@@ -101,82 +165,12 @@ export async function downloadGeminiNano(onProgress, env = globalThis) {
  * Parses LLM JSON response defensively (strips markdown fences, validates fields).
  * @param {string} rawText
  */
-export function parseAiVerdictJson(rawText) {
-  if (!rawText || typeof rawText !== 'string') return null;
-
-  let cleaned = rawText.trim();
-  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenceMatch) {
-    cleaned = fenceMatch[1].trim();
-  }
-
-  const startIdx = cleaned.indexOf('{');
-  const endIdx = cleaned.lastIndexOf('}');
-  if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(cleaned.slice(startIdx, endIdx + 1));
-    const verdict = String(parsed.verdict || '').toLowerCase().trim();
-    if (verdict !== 'allow' && verdict !== 'block') {
-      return null;
-    }
-
-    const rawConf = Number(parsed.confidence);
-    const confidence = Number.isFinite(rawConf)
-      ? Math.max(0.1, Math.min(0.99, rawConf))
-      : 0.78;
-
-    const reason = String(parsed.reason || '').trim() ||
-      (verdict === 'allow' ? 'Relevant to your active focus tasks.' : 'Likely off-task distraction.');
-
-    return {
-      verdict,
-      confidence: Number(confidence.toFixed(2)),
-      reason: reason.slice(0, 220),
-      category: String(parsed.category || (verdict === 'allow' ? 'work-ai' : 'distraction-ai')).slice(0, 40)
-    };
-  } catch {
-    return null;
-  }
+export function parseAiVerdictJson(rawText, strictness = 'balanced') {
+  return parseSmallModelOutput(rawText, strictness);
 }
 
-function buildClassificationPrompt(pageContext, tasks, strictness = 'balanced') {
-  const activeTasks = (Array.isArray(tasks) ? tasks : [])
-    .filter((t) => t && !t.completed && t.text)
-    .map((t, i) => `${i + 1}. ${String(t.text).trim()}`)
-    .slice(0, 8);
-
-  const taskBlock = activeTasks.length > 0 ? activeTasks.join('\n') : '(No active tasks specified)';
-  const headings = Array.isArray(pageContext?.headings)
-    ? pageContext.headings.slice(0, 5).join(' | ')
-    : '';
-
-  const systemPrompt = [
-    'You are Lockin, a strict but fair focus-session website classifier.',
-    'Decide whether the current webpage helps the user complete their declared tasks ("allow") or is an off-task distraction ("block").',
-    `Strictness mode: ${strictness}.`,
-    'Rules:',
-    '- Allow tutorials, documentation, research, or tools directly useful for the tasks, even on YouTube/Reddit/X.',
-    '- Block entertainment, memes, unrelated videos, social scrolling, shopping, and gaming.',
-    '- Respond ONLY with valid JSON: {"verdict":"allow"|"block","confidence":0.0-1.0,"category":"short-label","reason":"one concise sentence"}.'
-  ].join('\n');
-
-  const userPrompt = [
-    'Active Focus Tasks:',
-    taskBlock,
-    '',
-    'Webpage Context:',
-    `URL: ${String(pageContext?.url || '').slice(0, 240)}`,
-    `Hostname: ${String(pageContext?.hostname || '')}`,
-    `Title: ${String(pageContext?.title || '').slice(0, 180)}`,
-    pageContext?.description ? `Description: ${String(pageContext.description).slice(0, 220)}` : '',
-    headings ? `Headings: ${headings.slice(0, 220)}` : '',
-    pageContext?.snippet ? `Snippet: ${String(pageContext.snippet).slice(0, 300)}` : ''
-  ].filter(Boolean).join('\n');
-
-  return { systemPrompt, userPrompt };
+function buildClassificationPrompt(pageContext, tasks, strictness = 'balanced', tier1Signals = null) {
+  return buildSmallModelPrompt(pageContext, tasks, strictness, tier1Signals);
 }
 
 function withTimeout(promise, timeoutMs, label) {
@@ -187,55 +181,144 @@ function withTimeout(promise, timeoutMs, label) {
   return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timerId));
 }
 
+async function createBaseNanoSession(provider, systemPrompt, timeoutMs) {
+  const baseOpts = {
+    initialPrompts: [{ role: 'system', content: systemPrompt }],
+    temperature: 0,
+    topK: 1
+  };
+  try {
+    return await withTimeout(
+      provider.create({ ...baseOpts, ...NANO_IO_OPTIONS }),
+      timeoutMs,
+      'Gemini Nano session creation'
+    );
+  } catch {
+    return await withTimeout(
+      provider.create(baseOpts),
+      timeoutMs,
+      'Gemini Nano session creation'
+    );
+  }
+}
+
 /**
  * Classifies a webpage using Chrome's built-in on-device Gemini Nano (`LanguageModel`).
  * Only executes if status is already 'available' so background service workers never throw gesture errors.
  */
 export async function classifyWithGeminiNano(pageContext, tasks, options = {}) {
-  const { timeoutMs = 4000, strictness = 'balanced', env = globalThis } = options;
+  const {
+    timeoutMs = 10000,
+    strictness = 'balanced',
+    tier1Signals = null,
+    env = globalThis,
+    onDiagnostic = null
+  } = options;
+
+  const reportDiag = (msg) => {
+    if (typeof onDiagnostic === 'function' && msg) {
+      onDiagnostic(msg);
+    }
+  };
+
   const statusInfo = await checkGeminiNanoStatus(env);
   if (statusInfo.status !== 'available') {
+    reportDiag(getUnavailableNanoMessage(statusInfo.status));
     return null;
   }
 
   const { provider } = getLanguageModelProvider(env);
   if (!provider || typeof provider.create !== 'function') {
+    reportDiag('Gemini Nano LanguageModel API is unavailable.');
     return null;
   }
 
-  const { systemPrompt, userPrompt } = buildClassificationPrompt(pageContext, tasks, strictness);
-  let session = null;
+  const { systemPrompt, userPrompt } = buildClassificationPrompt(pageContext, tasks, strictness, tier1Signals);
+  const sessionMap = getProviderSessionMap(provider);
+  let requestSession = null;
 
   try {
-    session = await withTimeout(
-      provider.create({
-        initialPrompts: [{ role: 'system', content: systemPrompt }],
-        temperature: 0.1,
-        topK: 3
-      }),
-      timeoutMs,
-      'Gemini Nano session creation'
-    );
+    let baseSession = sessionMap.get(strictness) || null;
+    if (baseSession && typeof baseSession.clone === 'function') {
+      try {
+        requestSession = await withTimeout(
+          baseSession.clone(),
+          timeoutMs,
+          'Gemini Nano session clone'
+        );
+      } catch {
+        sessionMap.delete(strictness);
+        if (typeof baseSession.destroy === 'function') {
+          try {
+            baseSession.destroy();
+          } catch {
+            // Ignore cleanup errors
+          }
+        }
+        baseSession = null;
+      }
+    }
 
-    const rawOutput = await withTimeout(
-      session.prompt(userPrompt),
-      timeoutMs,
-      'Gemini Nano inference'
-    );
+    if (!requestSession) {
+      const created = await createBaseNanoSession(provider, systemPrompt, timeoutMs);
+      if (created && typeof created.clone === 'function') {
+        sessionMap.set(strictness, created);
+        try {
+          requestSession = await withTimeout(
+            created.clone(),
+            timeoutMs,
+            'Gemini Nano session clone'
+          );
+        } catch (cloneErr) {
+          sessionMap.delete(strictness);
+          requestSession = created;
+          if (!requestSession) throw cloneErr;
+        }
+      } else {
+        requestSession = created;
+      }
+    }
 
-    const parsed = parseAiVerdictJson(rawOutput);
-    if (!parsed) return null;
+    let parsed = null;
+    try {
+      const constrainedRaw = await withTimeout(
+        requestSession.prompt(userPrompt, {
+          responseConstraint: SMALL_MODEL_RESPONSE_SCHEMA,
+          omitResponseConstraintInput: true
+        }),
+        timeoutMs,
+        'Gemini Nano inference'
+      );
+      parsed = parseSmallModelOutput(constrainedRaw, strictness);
+    } catch {
+      parsed = null;
+    }
+
+    if (!parsed) {
+      const fallbackRaw = await withTimeout(
+        requestSession.prompt(userPrompt),
+        timeoutMs,
+        'Gemini Nano inference'
+      );
+      parsed = parseSmallModelOutput(fallbackRaw, strictness);
+    }
+
+    if (!parsed) {
+      reportDiag('Gemini Nano returned an unparseable response.');
+      return null;
+    }
 
     return {
       ...parsed,
       engine: 'gemini-nano'
     };
-  } catch {
+  } catch (err) {
+    reportDiag(err?.message || 'Gemini Nano inference failed.');
     return null;
   } finally {
-    if (session && typeof session.destroy === 'function') {
+    if (requestSession && typeof requestSession.destroy === 'function') {
       try {
-        session.destroy();
+        requestSession.destroy();
       } catch {
         // Ignore cleanup errors
       }
@@ -244,14 +327,63 @@ export async function classifyWithGeminiNano(pageContext, tasks, options = {}) {
 }
 
 /**
+ * Verifies real Gemini Nano inference end-to-end inside the current context.
+ */
+export async function testGeminiNanoInference(env = globalThis) {
+  const statusInfo = await checkGeminiNanoStatus(env);
+  if (statusInfo.status !== 'available') {
+    return {
+      ok: false,
+      status: statusInfo.status,
+      api: statusInfo.api,
+      error: getUnavailableNanoMessage(statusInfo.status)
+    };
+  }
+
+  const startedAt = Date.now();
+  let diag = null;
+  const res = await classifyWithGeminiNano(
+    {
+      url: 'https://example.org/calculus-derivatives',
+      hostname: 'example.org',
+      title: 'Calculus Derivatives Review'
+    },
+    [{ text: 'Study calculus', completed: false }],
+    {
+      strictness: 'balanced',
+      env,
+      onDiagnostic: (msg) => {
+        diag = msg;
+      }
+    }
+  );
+
+  return {
+    ok: Boolean(res),
+    status: statusInfo.status,
+    api: statusInfo.api,
+    latencyMs: Date.now() - startedAt,
+    verdict: res?.verdict || null,
+    relation: res?.relation || null,
+    error: diag || (res ? null : 'Gemini Nano returned no verdict.')
+  };
+}
+
+/**
  * Verifies local Ollama reachability and whether the configured model is pulled.
  */
-export async function checkOllamaStatus(endpoint = 'http://localhost:11434', model = 'llama3.2:1b', fetchFn = globalThis.fetch) {
+export async function checkOllamaStatus(
+  endpoint = 'http://localhost:11434',
+  model = 'llama3.2:1b',
+  fetchFn = globalThis.fetch,
+  options = {}
+) {
   if (typeof fetchFn !== 'function') {
     return { reachable: false, hasModel: false, error: 'Fetch API unavailable' };
   }
 
   const base = String(endpoint || 'http://localhost:11434').replace(/\/+$/, '');
+  const cleanModel = String(model || '').trim();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2500);
 
@@ -262,14 +394,88 @@ export async function checkOllamaStatus(endpoint = 'http://localhost:11434', mod
     }
     const data = await res.json();
     const models = Array.isArray(data?.models) ? data.models.map((m) => m.name) : [];
-    const targetPrefix = String(model || '').split(':')[0];
-    const hasModel = models.some((name) => name === model || (targetPrefix && name.startsWith(targetPrefix)));
-    return { reachable: true, hasModel, models };
+    const hasModel =
+      Boolean(cleanModel) &&
+      (models.includes(cleanModel) ||
+        (!cleanModel.includes(':') && models.includes(`${cleanModel}:latest`)));
+
+    if (!options?.probeInference || !hasModel) {
+      return { reachable: true, hasModel, models };
+    }
+
+    const probeController = new AbortController();
+    const probeTimer = setTimeout(() => probeController.abort(), 8000);
+    try {
+      const postRes = await fetchFn(`${base}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: probeController.signal,
+        body: JSON.stringify({
+          model: cleanModel,
+          prompt: 'Reply with {"ok":true}',
+          format: 'json',
+          stream: false,
+          options: {
+            num_predict: 12,
+            temperature: 0
+          }
+        })
+      });
+
+      if (postRes.status === 403) {
+        return {
+          reachable: true,
+          hasModel: true,
+          generateOk: false,
+          corsBlocked: true,
+          models,
+          error:
+            'HTTP 403: Ollama rejected Chrome extension origin. Set OLLAMA_ORIGINS=chrome-extension://* (or *) and restart Ollama.'
+        };
+      }
+      if (postRes.status === 404) {
+        return {
+          reachable: true,
+          hasModel: false,
+          generateOk: false,
+          models,
+          error: 'HTTP 404: Model tag not found in Ollama.'
+        };
+      }
+      if (!postRes.ok) {
+        return {
+          reachable: true,
+          hasModel: true,
+          generateOk: false,
+          models,
+          error: `HTTP ${postRes.status} from /api/generate`
+        };
+      }
+
+      return { reachable: true, hasModel: true, generateOk: true, models };
+    } catch (probeErr) {
+      return {
+        reachable: true,
+        hasModel: true,
+        generateOk: false,
+        models,
+        error:
+          probeErr?.name === 'AbortError'
+            ? 'Ollama inference probe timed out'
+            : probeErr?.message || 'Inference probe failed'
+      };
+    } finally {
+      clearTimeout(probeTimer);
+    }
   } catch (err) {
     return { reachable: false, hasModel: false, error: err?.message || 'Connection refused' };
   } finally {
     clearTimeout(timer);
   }
+}
+
+function extractOllamaText(data) {
+  return String(data?.response || data?.message?.content || data?.thinking || '').trim();
 }
 
 /**
@@ -280,45 +486,127 @@ export async function classifyWithOllama(pageContext, tasks, options = {}) {
     endpoint = 'http://localhost:11434',
     model = 'llama3.2:1b',
     strictness = 'balanced',
-    timeoutMs = 4000,
-    fetchFn = globalThis.fetch
+    tier1Signals = null,
+    timeoutMs = 12000,
+    fetchFn = globalThis.fetch,
+    onDiagnostic = null
   } = options;
 
   if (typeof fetchFn !== 'function') return null;
 
+  const reportDiag = (msg) => {
+    if (typeof onDiagnostic === 'function' && msg) {
+      onDiagnostic(msg);
+    }
+  };
+
   const base = String(endpoint || 'http://localhost:11434').replace(/\/+$/, '');
-  const { systemPrompt, userPrompt } = buildClassificationPrompt(pageContext, tasks, strictness);
+  const { systemPrompt, userPrompt } = buildClassificationPrompt(pageContext, tasks, strictness, tier1Signals);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-  try {
-    const res = await fetchFn(`${base}/api/generate`, {
+  const sendGenerate = async (legacyMode = false) => {
+    const payload = legacyMode
+      ? {
+          model,
+          system: systemPrompt,
+          prompt: userPrompt,
+          format: 'json',
+          stream: false,
+          options: {
+            temperature: 0,
+            top_p: 1,
+            num_ctx: 2048,
+            num_predict: 160
+          }
+        }
+      : {
+          model,
+          system: systemPrompt,
+          prompt: userPrompt,
+          format: SMALL_MODEL_RESPONSE_SCHEMA,
+          think: false,
+          keep_alive: '10m',
+          stream: false,
+          options: {
+            temperature: 0,
+            top_p: 1,
+            num_ctx: 2048,
+            num_predict: 160
+          }
+        };
+
+    return fetchFn(`${base}/api/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
-      body: JSON.stringify({
-        model,
-        system: systemPrompt,
-        prompt: userPrompt,
-        format: 'json',
-        stream: false,
-        options: {
-          temperature: 0.1,
-          num_predict: 120
-        }
-      })
+      body: JSON.stringify(payload)
     });
+  };
 
-    if (!res.ok) return null;
-    const data = await res.json();
-    const parsed = parseAiVerdictJson(data?.response || '');
-    if (!parsed) return null;
+  try {
+    let res = await sendGenerate(false);
+    if (res && res.status === 403) {
+      reportDiag(
+        'Ollama blocked Chrome extension origin (HTTP 403). Set OLLAMA_ORIGINS=chrome-extension://* and restart Ollama.'
+      );
+      return null;
+    }
+    if (res && res.status === 404) {
+      reportDiag(`Ollama model "${model}" not found (HTTP 404). Check exact model tag.`);
+      return null;
+    }
+
+    let parsed = null;
+    let triedLegacy = false;
+
+    if (res && (res.status === 400 || res.status === 422 || res.status === 500)) {
+      triedLegacy = true;
+      res = await sendGenerate(true);
+    }
+
+    if (res && res.ok) {
+      const data = await res.json();
+      parsed = parseSmallModelOutput(extractOllamaText(data), strictness);
+      if (!parsed && !triedLegacy) {
+        triedLegacy = true;
+        res = await sendGenerate(true);
+        if (res && res.ok) {
+          const retryData = await res.json();
+          parsed = parseSmallModelOutput(extractOllamaText(retryData), strictness);
+        }
+      }
+    }
+
+    if (!res || !res.ok) {
+      if (res?.status === 403) {
+        reportDiag(
+          'Ollama blocked Chrome extension origin (HTTP 403). Set OLLAMA_ORIGINS=chrome-extension://* and restart Ollama.'
+        );
+      } else if (res?.status === 404) {
+        reportDiag(`Ollama model "${model}" not found (HTTP 404). Check exact model tag.`);
+      } else {
+        reportDiag(`Ollama HTTP ${res ? res.status : 'error'} from /api/generate.`);
+      }
+      return null;
+    }
+
+    if (!parsed) {
+      reportDiag(`Ollama model "${model}" returned an unparseable response.`);
+      return null;
+    }
 
     return {
       ...parsed,
-      engine: 'local-ollama'
+      engine: 'local-ollama',
+      model
     };
-  } catch {
+  } catch (err) {
+    reportDiag(
+      err?.name === 'AbortError'
+        ? `Ollama request timed out after ${timeoutMs}ms.`
+        : err?.message || 'Ollama network request failed.'
+    );
     return null;
   } finally {
     clearTimeout(timer);

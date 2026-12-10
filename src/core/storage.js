@@ -3,6 +3,7 @@ import {
   MAX_RECENT_DECISIONS,
   STORAGE_KEYS
 } from './constants.js';
+import { createInitialBadgesState } from './badges.js';
 import { createInitialStreakState } from './streak.js';
 
 function getStorageArea() {
@@ -19,7 +20,10 @@ export async function getAllState() {
     STORAGE_KEYS.TASKS,
     STORAGE_KEYS.STREAK,
     STORAGE_KEYS.SETTINGS,
-    STORAGE_KEYS.RECENT_DECISIONS
+    STORAGE_KEYS.RECENT_DECISIONS,
+    STORAGE_KEYS.BADGES,
+    STORAGE_KEYS.LEADERBOARD,
+    STORAGE_KEYS.LEADERBOARD_DEVICE
   ]);
 
   return {
@@ -32,7 +36,10 @@ export async function getAllState() {
     },
     recentDecisions: Array.isArray(data[STORAGE_KEYS.RECENT_DECISIONS])
       ? data[STORAGE_KEYS.RECENT_DECISIONS]
-      : []
+      : [],
+    badges: data[STORAGE_KEYS.BADGES] ?? createInitialBadgesState(),
+    leaderboard: data[STORAGE_KEYS.LEADERBOARD] ?? { optedIn: false, handle: '' },
+    leaderboardDevice: data[STORAGE_KEYS.LEADERBOARD_DEVICE] ?? null
   };
 }
 
@@ -67,4 +74,22 @@ export async function appendDecision(decision) {
 
 export async function clearRecentDecisions() {
   await getStorageArea().set({ [STORAGE_KEYS.RECENT_DECISIONS]: [] });
+}
+
+export async function saveBadges(badges) {
+  await getStorageArea().set({
+    [STORAGE_KEYS.BADGES]: badges && typeof badges === 'object' ? badges : {}
+  });
+}
+
+export async function saveLeaderboardState(lb) {
+  await getStorageArea().set({
+    [STORAGE_KEYS.LEADERBOARD]: lb && typeof lb === 'object'
+      ? { optedIn: Boolean(lb.optedIn), handle: String(lb.handle || '') }
+      : { optedIn: false, handle: '' }
+  });
+}
+
+export async function saveLeaderboardDevice(device) {
+  await getStorageArea().set({ [STORAGE_KEYS.LEADERBOARD_DEVICE]: device });
 }

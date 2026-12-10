@@ -8,7 +8,10 @@ export const STORAGE_KEYS = Object.freeze({
   TASKS: 'lockin_tasks',
   STREAK: 'lockin_streak',
   SETTINGS: 'lockin_settings',
-  RECENT_DECISIONS: 'lockin_recent_decisions'
+  RECENT_DECISIONS: 'lockin_recent_decisions',
+  BADGES: 'lockin_badges',
+  LEADERBOARD: 'lockin_leaderboard',
+  LEADERBOARD_DEVICE: 'lockin_leaderboard_device'
 });
 
 export const ALARMS = Object.freeze({
@@ -23,7 +26,7 @@ export const MAX_DURATION_MINUTES = 240;
 export const DEFAULT_DURATION_MINUTES = 25;
 
 export const MAX_RECENT_DECISIONS = 30;
-export const STREAK_MILESTONES = Object.freeze([1, 3, 7, 14, 30]);
+export const STREAK_MILESTONES = Object.freeze([1, 3, 7, 14, 30, 100]);
 
 export const DEFAULT_SETTINGS = Object.freeze({
   strictness: 'balanced', // 'strict' | 'balanced' | 'relaxed'

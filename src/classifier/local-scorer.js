@@ -1,4 +1,11 @@
 import { getDomainPrior } from './domain-rules.js';
+import { TASK_ABBREVIATIONS } from './harness.js';
+
+const UNIVERSAL_WORK_DOMAINS = new Set([
+  'docs.google.com', 'sheets.google.com', 'slides.google.com', 'drive.google.com',
+  'calendar.google.com', 'mail.google.com', 'notion.so', 'overleaf.com',
+  'scholar.google.com', 'chatgpt.com', 'claude.ai', 'gemini.google.com', 'perplexity.ai'
+]);
 
 const STOPWORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'has', 'have',
@@ -61,17 +68,18 @@ const DISTRACTION_TEXT_KEYWORDS = new Set([
   'unboxing', 'haul', 'vlog', 'mukbang', 'stream', 'livestream', 'highlights',
   'trailer', 'episode', 'season', 'spoiler', 'funny', 'fail', 'fails', 'compilation',
   'tiktok', 'shorts', 'reels', 'giveaway', 'loot', 'ranked', 'speedrun', 'playthrough',
-  'gameplay', 'fortnite', 'valorant', 'minecraft', 'league', 'shop', 'deal', 'deals',
+  'gameplay', 'fortnite', 'valorant', 'minecraft', 'league', 'shooter', 'esports',
+  'fps', 'mmorpg', 'battlepass', 'skins', 'matchmaking', 'shop', 'deal', 'deals',
   'discount', 'cart', 'checkout', 'wishlist', 'bestseller', 'horoscope', 'astrology',
   'tabloid', 'clickbait', 'shocking', 'youwontbelieve'
 ]);
 
 const WORK_TEXT_KEYWORDS = new Set([
-  'documentation', 'docs', 'reference', 'api', 'tutorial', 'guide', 'how', 'course',
+  'documentation', 'docs', 'reference', 'api', 'tutorial', 'guide', 'course',
   'lecture', 'workshop', 'crashcourse', 'repository', 'issue', 'pullrequest', 'commit',
   'syntax', 'example', 'implementation', 'algorithm', 'debugging', 'error', 'fix',
   'architecture', 'benchmark', 'specification', 'whitepaper', 'research', 'journal',
-  'dataset', 'dashboard', 'console', 'terminal', 'deployment', 'configuration',
+  'dataset', 'dashboard', 'terminal', 'deployment', 'configuration',
   'tsconfig', 'webpack', 'vite', 'eslint', 'python', 'javascript', 'typescript',
   'sql', 'postgres', 'docker', 'kubernetes', 'terraform', 'css', 'html', 'react',
   'figma', 'spreadsheet', 'invoice', 'roadmap'
@@ -116,11 +124,21 @@ export function tokenize(text) {
 
 function getTaskProfile(tasks) {
   const activeTexts = (Array.isArray(tasks) ? tasks : [])
-    .filter((t) => t && !t.completed && t.text)
-    .map((t) => String(t.text));
+    .filter((t) => t && !t.completed && (t.text || t.title))
+    .map((t) => String(t.text || t.title));
 
   const joined = activeTexts.join(' ');
   const tokens = new Set(tokenize(joined));
+
+  for (const token of Array.from(tokens)) {
+    const expanded = TASK_ABBREVIATIONS[token];
+    if (expanded) {
+      for (const word of tokenize(expanded)) {
+        tokens.add(word);
+      }
+    }
+  }
+
   const clusters = new Set();
 
   for (const token of tokens) {
@@ -185,8 +203,12 @@ export function classifyLocally(pageContext, tasks = [], options = {}) {
   }
 
   const fullPageText = [
+    hostname,
     parsedUrl ? `${parsedUrl.pathname} ${parsedUrl.search}` : '',
     pageContext?.title || '',
+    pageContext?.ogTitle || '',
+    pageContext?.siteName || '',
+    pageContext?.keywords || '',
     pageContext?.description || '',
     Array.isArray(pageContext?.headings) ? pageContext.headings.join(' ') : '',
     pageContext?.snippet || ''
@@ -222,34 +244,71 @@ export function classifyLocally(pageContext, tasks = [], options = {}) {
   let distractionHits = 0;
   for (const token of pageTokenSet) {
     if (WORK_TEXT_KEYWORDS.has(token)) workHits += 1;
-    if (DISTRACTION_TEXT_KEYWORDS.has(token)) distractionHits += 1;
+    if (DISTRACTION_TEXT_KEYWORDS.has(token) && !taskProfile.tokens.has(token)) {
+      distractionHits += 1;
+    }
+  }
+
+  let hostnameDistractionHit = false;
+  for (const kw of DISTRACTION_TEXT_KEYWORDS) {
+    if (kw.length >= 5 && !taskProfile.tokens.has(kw) && hostname.includes(kw)) {
+      hostnameDistractionHit = true;
+      if (!pageTokenSet.has(kw)) {
+        distractionHits += 1;
+      }
+    }
   }
 
   const hasDistractionPath = parsedUrl ? DISTRACTION_PATH_REGEX.test(parsedUrl.pathname + parsedUrl.search) : false;
   const bareHome = isBareDualUseHome(parsedUrl, prior);
-  const hasMeaningfulTitle = Boolean((pageContext?.title || '').trim().length >= 4);
+  const hasMeaningfulTitle = Boolean((pageContext?.title || '').trim().length >= 2);
+  const hasPageSignal =
+    hasMeaningfulTitle ||
+    Boolean((pageContext?.description || '').trim().length >= 10) ||
+    Boolean((pageContext?.snippet || '').trim().length >= 20) ||
+    (Array.isArray(pageContext?.headings) && pageContext.headings.length > 0);
 
   const workSignal = Math.min(1, workHits * 0.18 + taskRelevance * 0.75);
   const distractionSignal = Math.min(
     1,
     distractionHits * 0.22 + (hasDistractionPath ? 0.55 : 0) + (bareHome ? 0.45 : 0)
   );
+  const mixedSignals = workSignal >= 0.25 && distractionSignal >= 0.22;
+
+  const signals = {
+    domainPrior: prior || 'unknown',
+    taskRelevance: Number(taskRelevance.toFixed(2)),
+    workSignal: Number(workSignal.toFixed(2)),
+    distractionSignal: Number(distractionSignal.toFixed(2)),
+    hasDistractionPath,
+    mixedSignals,
+    taskExplicitlyMentionsSite,
+    matchedTaskTokens: matchedTaskTokens.slice(0, 6)
+  };
 
   // Strictness offsets
   const strictOffset = strictness === 'strict' ? -0.12 : strictness === 'relaxed' ? 0.12 : 0;
 
   // 1. Clear work domain
   if (prior === 'work') {
-    // Even on GitHub/etc., no need to block unless distraction signals dominate absurdly
+    const needsStrictTaskCheck =
+      strictness === 'strict' &&
+      taskProfile.tokens.size > 0 &&
+      taskRelevance === 0 &&
+      clusterOverlap === 0 &&
+      !UNIVERSAL_WORK_DOMAINS.has(hostname) &&
+      hasPageSignal;
+
     return {
       verdict: 'allow',
-      confidence: 0.94,
+      confidence: needsStrictTaskCheck ? 0.72 : 0.94,
       reason: matchedTaskTokens.length > 0
         ? `Work platform relevant to your task (${matchedTaskTokens.slice(0, 3).join(', ')}).`
         : 'Recognized work & productivity domain.',
       category: 'work',
       engine: 'local-heuristic',
-      needsAI: false
+      needsAI: needsStrictTaskCheck,
+      signals
     };
   }
 
@@ -262,17 +321,22 @@ export function classifyLocally(pageContext, tasks = [], options = {}) {
         reason: `Your active task explicitly references ${hostname}; allowing for review (local AI can double-check).`,
         category: 'task-referenced',
         engine: 'local-heuristic',
-        needsAI: true
+        needsAI: true,
+        signals
       };
     }
 
+    const taskAlignedDistraction =
+      directOverlap >= 1 && (directOverlap >= 2 || taskRelevance >= 0.25) && hasPageSignal;
+
     return {
       verdict: 'block',
-      confidence: 0.96,
+      confidence: taskAlignedDistraction ? 0.76 : 0.96,
       reason: `${hostname} is categorized as a high-distraction entertainment, social, or shopping site.`,
       category: 'distraction',
       engine: 'local-heuristic',
-      needsAI: false
+      needsAI: taskAlignedDistraction,
+      signals
     };
   }
 
@@ -285,7 +349,8 @@ export function classifyLocally(pageContext, tasks = [], options = {}) {
         reason: `Feed/shorts/meme section on ${hostname} is distracting during focus time.`,
         category: 'distraction-feed',
         engine: 'local-heuristic',
-        needsAI: false
+        needsAI: false,
+        signals
       };
     }
 
@@ -296,7 +361,8 @@ export function classifyLocally(pageContext, tasks = [], options = {}) {
         reason: `Unfiltered home feed on ${hostname} invites rabbit-hole scrolling; open a specific work link or search directly.`,
         category: 'distraction-feed',
         engine: 'local-heuristic',
-        needsAI: strictness === 'relaxed'
+        needsAI: strictness === 'relaxed',
+        signals
       };
     }
 
@@ -313,7 +379,8 @@ export function classifyLocally(pageContext, tasks = [], options = {}) {
           : `Technical/work-oriented content detected on ${hostname}.`,
         category: 'work-content',
         engine: 'local-heuristic',
-        needsAI: hasMeaningfulTitle && conf < 0.80
+        needsAI: hasPageSignal && (mixedSignals || conf < 0.88),
+        signals
       };
     }
 
@@ -325,7 +392,8 @@ export function classifyLocally(pageContext, tasks = [], options = {}) {
         reason: `Page on ${hostname} appears off-task or entertainment-focused relative to your To-Do list.`,
         category: 'off-task',
         engine: 'local-heuristic',
-        needsAI: hasMeaningfulTitle && conf < 0.80
+        needsAI: hasPageSignal && (mixedSignals || conf < 0.88),
+        signals
       };
     }
 
@@ -339,7 +407,8 @@ export function classifyLocally(pageContext, tasks = [], options = {}) {
         : `Unclear relevance on ${hostname}; allowed under relaxed mode.`,
       category: 'ambiguous',
       engine: 'local-heuristic',
-      needsAI: hasMeaningfulTitle || Boolean(parsedUrl?.pathname && parsedUrl.pathname.length > 2)
+      needsAI: hasPageSignal || Boolean(parsedUrl?.pathname && parsedUrl.pathname.length > 2),
+      signals
     };
   }
 
@@ -353,25 +422,40 @@ export function classifyLocally(pageContext, tasks = [], options = {}) {
       reason: `Distracting signals detected on ${hostname} with low relevance to your active tasks.`,
       category: 'distraction',
       engine: 'local-heuristic',
-      needsAI: hasMeaningfulTitle
+      needsAI: hasPageSignal,
+      signals
     };
   }
 
-  if (taskRelevance >= 0.25 || workSignal >= 0.32 || netUnknown >= 0.25) {
+  if (distractionSignal >= 0.22 && taskRelevance === 0 && workHits === 0) {
+    return {
+      verdict: 'block',
+      confidence: 0.76,
+      reason: `Distracting signals detected on ${hostname} with no relevance to your active tasks.`,
+      category: 'distraction',
+      engine: 'local-heuristic',
+      needsAI: true,
+      signals
+    };
+  }
+
+  if (taskRelevance >= 0.25 || ((workSignal >= 0.32 || netUnknown >= 0.25) && distractionSignal < 0.20)) {
+    const conf = Math.min(0.88, Number((0.68 + Math.max(0, netUnknown) * 0.3).toFixed(2)));
     return {
       verdict: 'allow',
-      confidence: Math.min(0.88, Number((0.68 + Math.max(0, netUnknown) * 0.3).toFixed(2))),
+      confidence: conf,
       reason: matchedTaskTokens.length > 0
         ? `Page matches your task keywords (${matchedTaskTokens.slice(0, 3).join(', ')}).`
         : `Appears to be informational or work-related content.`,
       category: 'work-inferred',
       engine: 'local-heuristic',
-      needsAI: hasMeaningfulTitle && taskRelevance < 0.45
+      needsAI: hasPageSignal && (mixedSignals || taskRelevance < 0.45 || conf < 0.88),
+      signals
     };
   }
 
   // In strict mode, unknown unverified pages can trigger AI check; in balanced/relaxed, allow neutral unknown sites unless AI flags them
-  const defaultUnknownVerdict = strictness === 'strict' && !hasMeaningfulTitle ? 'block' : 'allow';
+  const defaultUnknownVerdict = strictness === 'strict' && !hasPageSignal ? 'block' : 'allow';
   return {
     verdict: defaultUnknownVerdict,
     confidence: 0.60,
@@ -380,6 +464,7 @@ export function classifyLocally(pageContext, tasks = [], options = {}) {
       : 'Strict mode requires verified work relevance.',
     category: 'unknown',
     engine: 'local-heuristic',
-    needsAI: hasMeaningfulTitle
+    needsAI: hasPageSignal || hostnameDistractionHit || distractionSignal >= 0.22,
+    signals
   };
 }

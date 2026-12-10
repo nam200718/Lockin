@@ -1,7 +1,9 @@
 import { checkGeminiNanoStatus, downloadGeminiNano } from '../classifier/local-ai.js';
+import { getBadgeShowcase } from '../core/badges.js';
 import { POMODORO_PRESETS, buildPomodoroPhases } from '../core/pomodoro.js';
 import { getActivePhase, getActiveTasks, isBreakPhase } from '../core/session.js';
 import { createInitialStreakState, getRecentDaysActivity } from '../core/streak.js';
+import { createBadgeSvg } from '../ui/badge-icons.js';
 
 let currentState = null;
 let selectedMode = 'single';
@@ -59,7 +61,8 @@ const els = {
   streakCurrent: document.getElementById('streak-current'),
   streakLongest: document.getElementById('streak-longest'),
   streakTotal: document.getElementById('streak-total'),
-  streakWeekStrip: document.getElementById('streak-week-strip')
+  streakWeekStrip: document.getElementById('streak-week-strip'),
+  popupBadgeStrip: document.getElementById('popup-badge-strip')
 };
 
 async function sendAction(type, payload = {}) {
@@ -159,13 +162,24 @@ function renderRecentDecisions(decisions) {
     const meta = document.createElement('div');
     meta.className = 'decision-meta';
 
+    const engineMap = {
+      'local-ollama': 'Ollama',
+      'gemini-nano': 'Gemini Nano',
+      'local-heuristic': 'Heuristic',
+      'rule-guard': 'Rule',
+      'user-rule': 'Rule'
+    };
+    const engineLabel = engineMap[item.engine] || item.engine || '';
+
     const host = document.createElement('div');
     host.className = 'decision-host';
-    host.textContent = item.hostname || 'unknown';
+    host.textContent = engineLabel
+      ? `${item.hostname || 'unknown'} · ${engineLabel}`
+      : item.hostname || 'unknown';
 
     const reason = document.createElement('div');
     reason.className = 'decision-reason';
-    reason.textContent = item.reason;
+    reason.textContent = item.aiError ? `${item.reason} (${item.aiError})` : item.reason;
 
     meta.append(host, reason);
 
@@ -178,14 +192,47 @@ function renderRecentDecisions(decisions) {
   }
 }
 
-function renderStreak(effectiveStreak, recentDays) {
+function renderBadgeRibbon(badges = []) {
+  els.popupBadgeStrip.replaceChildren();
+  const list = Array.isArray(badges) && badges.length > 0
+    ? badges
+    : getBadgeShowcase({}, { currentStreak: 0 });
+
+  for (const badge of list) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `popup-badge-cell${badge.unlocked ? ' unlocked' : ''}`;
+    btn.title = badge.unlocked
+      ? `${badge.label} badge (${badge.firstUnlockedDate})`
+      : `${badge.label} badge (${badge.remainingDays}d left)`;
+
+    const svg = createBadgeSvg(badge, { size: 24 });
+    const lbl = document.createElement('span');
+    lbl.className = 'popup-badge-lbl tabular';
+    lbl.textContent = `${badge.milestoneDays}d`;
+
+    btn.append(svg, lbl);
+    btn.addEventListener('click', () => {
+      if (globalThis.chrome?.runtime?.openOptionsPage) {
+        chrome.runtime.openOptionsPage();
+      }
+    });
+    els.popupBadgeStrip.appendChild(btn);
+  }
+}
+
+function renderStreak(effectiveStreak, recentDays, badges = []) {
   const curr = effectiveStreak?.currentStreak ?? 0;
   const best = effectiveStreak?.longestStreak ?? 0;
   const total = effectiveStreak?.totalCompletedSessions ?? 0;
+  const unlockedCount = Array.isArray(badges) ? badges.filter((b) => b.unlocked).length : 0;
 
-  els.headerStreakPill.textContent = effectiveStreak?.atRisk
+  const baseLabel = effectiveStreak?.atRisk
     ? `${curr}d at risk`
     : `${curr}d streak`;
+  els.headerStreakPill.textContent = unlockedCount > 0
+    ? `${baseLabel} · ${unlockedCount} badge${unlockedCount === 1 ? '' : 's'}`
+    : baseLabel;
   els.headerStreakPill.classList.toggle('at-risk', Boolean(effectiveStreak?.atRisk));
   els.streakCurrent.textContent = String(curr);
   els.streakLongest.textContent = String(best);
@@ -208,12 +255,12 @@ async function renderAiStatusBar(settings) {
   if (settings?.preferGeminiNano && nano.status === 'available') {
     els.aiStatusText.textContent = 'Gemini Nano ready';
   } else if (settings?.preferGeminiNano && nano.status === 'downloadable') {
-    els.aiStatusText.textContent = 'Local classifier active';
+    els.aiStatusText.textContent = 'Gemini Nano needs download';
     els.enableNanoBtn.classList.remove('hidden');
   } else if (settings?.preferGeminiNano && nano.status === 'downloading') {
     els.aiStatusText.textContent = 'Downloading Gemini Nano';
-  } else if (settings?.ollamaEnabled) {
-    els.aiStatusText.textContent = `Local Ollama (${settings.ollamaModel})`;
+  } else if (settings?.preferGeminiNano) {
+    els.aiStatusText.textContent = 'Local classifier (Nano unavailable)';
   } else {
     els.aiStatusText.textContent = 'Local classifier';
   }
@@ -306,15 +353,18 @@ function updateCountdownTick() {
 
 function render() {
   if (!currentState) {
+    const emptyBadges = getBadgeShowcase({}, { currentStreak: 0 });
     renderTaskList(els.preTaskList, []);
     renderStreak(
       { currentStreak: 0, longestStreak: 0, totalCompletedSessions: 0 },
-      getRecentDaysActivity(createInitialStreakState(), 7)
+      getRecentDaysActivity(createInitialStreakState(), 7),
+      emptyBadges
     );
+    renderBadgeRibbon(emptyBadges);
     renderAiStatusBar({});
     return;
   }
-  const { session, tasks, effectiveStreak, recentDays, recentDecisions, settings } = currentState;
+  const { session, tasks, effectiveStreak, recentDays, recentDecisions, settings, badges } = currentState;
 
   if (!defaultsInitialized && settings) {
     defaultsInitialized = true;
@@ -327,7 +377,8 @@ function render() {
     updatePomodoroSummary();
   }
 
-  renderStreak(effectiveStreak, recentDays);
+  renderStreak(effectiveStreak, recentDays, badges);
+  renderBadgeRibbon(badges);
   renderAiStatusBar(settings);
 
   if (session && session.status === 'active' && Date.now() < session.endsAt) {

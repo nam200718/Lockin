@@ -6,12 +6,37 @@ import {
 } from './domain-rules.js';
 import { classifyLocally } from './local-scorer.js';
 import { classifyWithGeminiNano, classifyWithOllama } from './local-ai.js';
+import { reconcileDecision } from './harness.js';
+
+function hasMeaningfulPageTitle(title, hostname, url) {
+  const cleanTitle = String(title || '').trim().toLowerCase();
+  if (!cleanTitle || cleanTitle.length < 3) return false;
+
+  const normalizedTitle = cleanTitle.replace(/^https?:\/\//, '').replace(/^www\./, '');
+  const trimmedTitle = normalizedTitle.replace(/\/+$/, '');
+  const cleanHost = String(hostname || '').trim().toLowerCase().replace(/^www\./, '');
+  const normalizedUrl = String(url || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '');
+  const trimmedUrl = normalizedUrl.replace(/\/+$/, '');
+
+  if (cleanHost && (trimmedTitle === cleanHost || normalizedTitle.startsWith(`${cleanHost}/`))) {
+    return false;
+  }
+  if (trimmedUrl && (trimmedTitle === trimmedUrl || normalizedTitle.startsWith(normalizedUrl))) {
+    return false;
+  }
+
+  return true;
+}
 
 function hashTasks(tasks) {
   if (!Array.isArray(tasks) || tasks.length === 0) return 'none';
   return tasks
-    .filter((t) => t && !t.completed && t.text)
-    .map((t) => String(t.text).trim().toLowerCase())
+    .filter((t) => t && !t.completed && (t.text || t.title))
+    .map((t) => String(t.text || t.title).trim().toLowerCase())
     .sort()
     .join('|');
 }
@@ -134,13 +159,21 @@ export function createClassifierPipeline(deps = {}) {
     };
 
     // Tier 2: On-device LLM when Tier 1 flags ambiguous/dual-use content
-    if (tier1.needsAI && !options.localOnly) {
-      let aiResult = null;
+    const aiConfigured =
+      !options.localOnly && (Boolean(settings.preferGeminiNano) || Boolean(settings.ollamaEnabled));
+    const aiAttempted = Boolean(tier1.needsAI && aiConfigured);
+    let aiResult = null;
+    let aiError = null;
 
+    if (aiAttempted) {
       if (settings.preferGeminiNano) {
         aiResult = await classifyWithGeminiNano(pageContext, tasks, {
           strictness: settings.strictness,
-          env
+          tier1Signals: tier1.signals,
+          env,
+          onDiagnostic: (msg) => {
+            aiError = msg;
+          }
         });
       }
 
@@ -149,18 +182,30 @@ export function createClassifierPipeline(deps = {}) {
           endpoint: settings.ollamaUrl,
           model: settings.ollamaModel,
           strictness: settings.strictness,
-          fetchFn
+          tier1Signals: tier1.signals,
+          fetchFn,
+          onDiagnostic: (msg) => {
+            aiError = msg;
+          }
         });
       }
 
       if (aiResult) {
-        finalDecision = aiResult;
+        finalDecision =
+          reconcileDecision(aiResult, pageContext, tasks, settings.strictness, tier1.signals) ||
+          aiResult;
+      } else if (aiError) {
+        finalDecision = {
+          ...finalDecision,
+          aiError
+        };
       }
     }
 
-    // Avoid caching transient empty loading titles on ambiguous sites
-    const hasTitle = Boolean((pageContext.title || '').trim());
-    if (hasTitle || !tier1.needsAI) {
+    // Avoid caching transient placeholder titles or Tier 1 fallbacks when Tier 2 AI failed/timed out
+    const aiFailedFallback = aiAttempted && !aiResult;
+    const meaningfulTitle = hasMeaningfulPageTitle(pageContext.title, hostname, url);
+    if (!aiFailedFallback && (meaningfulTitle || !tier1.needsAI)) {
       if (cacheMap.size > 400) {
         const firstKey = cacheMap.keys().next().value;
         cacheMap.delete(firstKey);
