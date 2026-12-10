@@ -19,6 +19,10 @@ test('BADGE_CATALOG defines 6 progressive milestones from 1 to 100 days', () => 
     BADGE_CATALOG.map((b) => b.milestoneDays),
     [1, 3, 7, 14, 30, 100]
   );
+  assert.deepEqual(
+    BADGE_CATALOG.map((b) => b.label),
+    ['Spark', 'Stride', 'Compass', 'Bastion', 'Prism', 'Crown']
+  );
 });
 
 test('awardBadgesForStreak unlocks badges once per run and increments timesEarned on new runs', () => {

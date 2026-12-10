@@ -11,7 +11,7 @@
   <div class="options-page">
     <header class="page-header">
       <div class="brand">
-        <img src="../../icons/icon-48.png" alt="Lockin" class="brand-logo">
+        <img src="../../icons/icon-128.png" alt="Lockin" class="brand-logo">
         <h1 class="page-title">Lockin</h1>
         <span class="header-section-name">Settings</span>
       </div>
@@ -26,27 +26,23 @@
         <div class="group-block">
           <div class="group-head">
             <div>
-              <h3>Chrome built-in AI (Gemini Nano)</h3>
-              <div id="nano-status-badge" class="muted-text">Checking availability</div>
+              <h3>On-device AI</h3>
+              <div id="nano-status-badge" class="muted-text">Checking</div>
             </div>
-            <label class="toggle-wrap">
-              <input id="prefer-nano-checkbox" type="checkbox">
-              <span>Prefer Nano</span>
-            </label>
           </div>
 
           <div class="row-actions">
             <button id="download-nano-btn" class="btn btn-secondary" type="button">
-              Download Gemini Nano
+              Download
             </button>
             <button id="test-nano-btn" class="btn btn-secondary" type="button">
-              Test Gemini Nano
+              Test
             </button>
             <span id="nano-progress-text" class="muted-text"></span>
           </div>
 
           <details class="setup-help">
-            <summary>Chrome flag setup</summary>
+            <summary>Setup</summary>
             <ol>
               <li>Open <code>chrome://flags/#optimization-guide-on-device-model</code> and enable bypass perf requirement.</li>
               <li>Open <code>chrome://flags/#prompt-api-for-gemini-nano</code> and enable it.</li>
@@ -57,7 +53,7 @@
 
         <div class="group-block divider-top">
           <label class="field">
-            <span>Classification strictness</span>
+            <span>Strictness</span>
             <select id="strictness-select">
               <option value="balanced">Balanced</option>
               <option value="strict">Strict</option>
@@ -67,98 +63,121 @@
         </div>
 
         <div class="group-block divider-top">
-          <h3>Default Pomodoro timer</h3>
+          <h3>Timer</h3>
           <div class="form-grid">
             <label class="field">
-              <span>Default mode</span>
+              <span>Mode</span>
               <select id="default-mode-select">
                 <option value="single">Single</option>
                 <option value="pomodoro">Pomodoro</option>
               </select>
             </label>
             <label class="field">
-              <span>Rounds (1 to 8)</span>
+              <span>Rounds</span>
               <input id="default-pomo-cycles" class="tabular" type="number" min="1" max="8" value="4">
             </label>
             <label class="field">
-              <span>Focus (min)</span>
+              <span>Focus</span>
               <input id="default-pomo-work" class="tabular" type="number" min="5" max="90" value="25">
             </label>
             <label class="field">
-              <span>Short break (min)</span>
+              <span>Short break</span>
               <input id="default-pomo-short" class="tabular" type="number" min="1" max="30" value="5">
             </label>
             <label class="field">
-              <span>Long break (min)</span>
+              <span>Long break</span>
               <input id="default-pomo-long" class="tabular" type="number" min="5" max="60" value="15">
             </label>
           </div>
         </div>
 
         <div class="group-actions">
-          <button id="save-ai-settings-btn" class="btn btn-primary" type="button">Save settings</button>
+          <button id="save-ai-settings-btn" class="btn btn-primary" type="button">Save</button>
         </div>
 
         <div class="group-block divider-top">
-          <h3>Domain rules</h3>
-          <p class="section-desc">One domain per line.</p>
+          <h3>Sites</h3>
 
           <div class="form-grid">
             <label class="field">
-              <span>Always allow</span>
+              <span>Allow</span>
               <textarea id="always-allow-textarea" rows="4" placeholder="One domain per line"></textarea>
             </label>
             <label class="field">
-              <span>Always block</span>
+              <span>Block</span>
               <textarea id="always-block-textarea" rows="4" placeholder="One domain per line"></textarea>
             </label>
           </div>
 
           <div class="group-actions">
-            <button id="save-rules-btn" class="btn btn-secondary" type="button">Save rules</button>
+            <button id="save-rules-btn" class="btn btn-secondary" type="button">Save</button>
           </div>
         </div>
       </section>
 
-      <!-- CARD 2: ACTIVITY (STREAK, HISTORY, TESTER) -->
+      <!-- CARD 2: ACTIVITY (STREAK, HISTORY, LEADERBOARD) -->
       <section class="surface-section">
         <h2>Activity</h2>
 
         <div class="metrics-strip tabular">
           <div class="metric-item">
             <span class="metric-val" id="stat-current-streak">0</span>
-            <span class="metric-lbl">Current streak</span>
+            <span class="metric-lbl">Streak</span>
           </div>
           <div class="metric-item">
             <span class="metric-val" id="stat-longest-streak">0</span>
-            <span class="metric-lbl">Best streak</span>
+            <span class="metric-lbl">Best</span>
           </div>
           <div class="metric-item">
             <span class="metric-val" id="stat-total-minutes">0m</span>
-            <span class="metric-lbl">Focus time</span>
+            <span class="metric-lbl">Focus</span>
           </div>
           <div class="metric-item">
             <span class="metric-val" id="stat-completed-vs-stopped">0 / 0</span>
-            <span class="metric-lbl">Completed / Stopped</span>
+            <span class="metric-lbl">Done / Stopped</span>
+          </div>
+        </div>
+
+        <div class="ratio-block">
+          <div class="group-head">
+            <span class="ratio-title">Completion</span>
+            <span id="completion-ratio-meta" class="muted-text tabular">No sessions</span>
+          </div>
+          <div class="ratio-track" role="img" aria-label="Completed versus stopped early sessions">
+            <div id="completion-bar-completed" class="ratio-seg-completed"></div>
+            <div id="completion-bar-stopped" class="ratio-seg-stopped"></div>
           </div>
         </div>
 
         <div class="group-block divider-top">
           <div class="group-head">
-            <h3>Streak badges</h3>
-            <span id="badge-count-meta" class="muted-text tabular">0 of 6 unlocked</span>
+            <h3>Badges</h3>
+            <span id="badge-count-meta" class="muted-text tabular">0 / 6</span>
           </div>
           <div id="badges-grid" class="badges-grid tabular"></div>
           <div id="badge-detail-bar" class="badge-detail-bar hidden"></div>
         </div>
 
         <div class="group-block divider-top">
-          <h3>Last 14 days</h3>
-          <div id="history-14-grid" class="history-grid tabular"></div>
+          <div class="group-head">
+            <h3>14 days</h3>
+            <span id="history-14-summary" class="muted-text tabular">0m total</span>
+          </div>
+          <div class="bar-chart-frame">
+            <div class="bar-chart-yaxis tabular" aria-hidden="true">
+              <span id="history-y-max">30m</span>
+              <span id="history-y-mid">15m</span>
+              <span>0m</span>
+            </div>
+            <div class="bar-chart-scroll">
+              <div id="history-14-grid" class="bar-chart-bars tabular"></div>
+            </div>
+          </div>
+          <div id="history-detail-bar" class="badge-detail-bar hidden"></div>
         </div>
 
         <div class="group-actions end">
-          <button id="reset-stats-btn" class="btn btn-danger-outline" type="button">Reset history</button>
+          <button id="reset-stats-btn" class="btn btn-danger-outline" type="button">Reset</button>
         </div>
 
         <div class="group-block divider-top">
@@ -169,12 +188,19 @@
 
           <div id="lb-join-panel" class="lb-join-panel">
             <p class="muted-text lb-privacy-note">
-              Opt-in only. Shares handle, focus minutes, streak, and badge count.
+              Shares handle, focus time, streak, and badges.
             </p>
             <div class="lb-join-row">
               <input id="lb-handle-input" type="text" maxlength="24" placeholder="Handle" autocomplete="off">
               <button id="lb-join-btn" class="btn btn-primary" type="button">Join</button>
             </div>
+            <details class="setup-help" id="lb-restore-details">
+              <summary>Restore handle</summary>
+              <div class="lb-join-row lb-restore-row">
+                <input id="lb-restore-input" type="password" placeholder="Recovery key" autocomplete="off">
+                <button id="lb-restore-btn" class="btn btn-secondary" type="button">Restore</button>
+              </div>
+            </details>
           </div>
 
           <div id="lb-board-panel" class="lb-board-panel hidden">
@@ -186,6 +212,7 @@
               </div>
               <div class="row-actions">
                 <button id="lb-refresh-btn" class="btn btn-secondary" type="button">Refresh</button>
+                <button id="lb-copy-key-btn" class="btn btn-ghost" type="button">Copy key</button>
                 <button id="lb-leave-btn" class="btn btn-ghost" type="button">Leave</button>
               </div>
             </div>
@@ -207,33 +234,6 @@
           </div>
 
           <div id="lb-status-msg" class="muted-text hidden"></div>
-        </div>
-
-        <div class="group-block divider-top">
-          <h3>Classification tester</h3>
-          <p class="section-desc">Check how Lockin evaluates a URL against active tasks.</p>
-
-          <label class="field">
-            <span>Tasks (optional)</span>
-            <textarea id="tester-tasks-input" rows="3" placeholder="Leave blank to use active tasks"></textarea>
-          </label>
-
-          <div class="form-grid">
-            <label class="field">
-              <span>URL</span>
-              <input id="tester-url-input" type="url" placeholder="URL">
-            </label>
-            <label class="field">
-              <span>Page title</span>
-              <input id="tester-title-input" type="text" placeholder="Page title">
-            </label>
-          </div>
-
-          <div class="group-actions">
-            <button id="run-test-btn" class="btn btn-secondary" type="button">Test URL</button>
-          </div>
-
-          <div id="tester-output" class="tester-output hidden"></div>
         </div>
       </section>
     </div>

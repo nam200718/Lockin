@@ -11,13 +11,15 @@ export const STORAGE_KEYS = Object.freeze({
   RECENT_DECISIONS: 'lockin_recent_decisions',
   BADGES: 'lockin_badges',
   LEADERBOARD: 'lockin_leaderboard',
-  LEADERBOARD_DEVICE: 'lockin_leaderboard_device'
+  LEADERBOARD_DEVICE: 'lockin_leaderboard_device',
+  LEADERBOARD_QUEUE: 'lockin_leaderboard_queue'
 });
 
 export const ALARMS = Object.freeze({
   SESSION_END: 'focus-session-end',
   PHASE_CHANGE: 'focus-phase-change',
-  BADGE_TICK: 'focus-badge-tick'
+  BADGE_TICK: 'focus-badge-tick',
+  LEADERBOARD_SYNC: 'leaderboard-sync-retry'
 });
 
 export const DURATION_PRESETS = Object.freeze([25, 45, 60, 90]);

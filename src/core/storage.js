@@ -13,6 +13,32 @@ function getStorageArea() {
   return globalThis.chrome.storage.local;
 }
 
+function getSyncStorageArea() {
+  return globalThis.chrome?.storage?.sync || null;
+}
+
+function normalizeLeaderboardState(lb) {
+  if (!lb || typeof lb !== 'object') {
+    return {
+      optedIn: false,
+      handle: '',
+      historySynced: false,
+      lastSyncedAt: null,
+      lastSyncError: ''
+    };
+  }
+  const rawLastSynced = lb.lastSyncedAt === null || lb.lastSyncedAt === undefined
+    ? NaN
+    : Number(lb.lastSyncedAt);
+  return {
+    optedIn: Boolean(lb.optedIn),
+    handle: String(lb.handle || ''),
+    historySynced: Boolean(lb.historySynced),
+    lastSyncedAt: Number.isFinite(rawLastSynced) && rawLastSynced > 0 ? rawLastSynced : null,
+    lastSyncError: String(lb.lastSyncError || '')
+  };
+}
+
 export async function getAllState() {
   const storage = getStorageArea();
   const data = await storage.get([
@@ -23,8 +49,36 @@ export async function getAllState() {
     STORAGE_KEYS.RECENT_DECISIONS,
     STORAGE_KEYS.BADGES,
     STORAGE_KEYS.LEADERBOARD,
-    STORAGE_KEYS.LEADERBOARD_DEVICE
+    STORAGE_KEYS.LEADERBOARD_DEVICE,
+    STORAGE_KEYS.LEADERBOARD_QUEUE
   ]);
+
+  let leaderboard = data[STORAGE_KEYS.LEADERBOARD] ?? null;
+  let leaderboardDevice = data[STORAGE_KEYS.LEADERBOARD_DEVICE] ?? null;
+
+  if (!leaderboardDevice?.deviceId || !leaderboardDevice?.privateKeyJwk) {
+    const syncStorage = getSyncStorageArea();
+    if (syncStorage?.get) {
+      try {
+        const syncData = await syncStorage.get([
+          STORAGE_KEYS.LEADERBOARD,
+          STORAGE_KEYS.LEADERBOARD_DEVICE
+        ]);
+        const syncDevice = syncData?.[STORAGE_KEYS.LEADERBOARD_DEVICE];
+        const syncLb = syncData?.[STORAGE_KEYS.LEADERBOARD];
+        if (syncDevice?.deviceId && syncDevice?.privateKeyJwk) {
+          leaderboardDevice = syncDevice;
+          await storage.set({ [STORAGE_KEYS.LEADERBOARD_DEVICE]: syncDevice });
+          if (syncLb && !leaderboard?.optedIn) {
+            leaderboard = normalizeLeaderboardState(syncLb);
+            await storage.set({ [STORAGE_KEYS.LEADERBOARD]: leaderboard });
+          }
+        }
+      } catch {
+        // Ignore sync storage unavailability or quota edge cases
+      }
+    }
+  }
 
   return {
     session: data[STORAGE_KEYS.SESSION] ?? null,
@@ -32,14 +86,18 @@ export async function getAllState() {
     streak: data[STORAGE_KEYS.STREAK] ?? createInitialStreakState(),
     settings: {
       ...DEFAULT_SETTINGS,
-      ...(data[STORAGE_KEYS.SETTINGS] || {})
+      ...(data[STORAGE_KEYS.SETTINGS] || {}),
+      preferGeminiNano: true
     },
     recentDecisions: Array.isArray(data[STORAGE_KEYS.RECENT_DECISIONS])
       ? data[STORAGE_KEYS.RECENT_DECISIONS]
       : [],
     badges: data[STORAGE_KEYS.BADGES] ?? createInitialBadgesState(),
-    leaderboard: data[STORAGE_KEYS.LEADERBOARD] ?? { optedIn: false, handle: '' },
-    leaderboardDevice: data[STORAGE_KEYS.LEADERBOARD_DEVICE] ?? null
+    leaderboard: normalizeLeaderboardState(leaderboard),
+    leaderboardDevice,
+    leaderboardQueue: Array.isArray(data[STORAGE_KEYS.LEADERBOARD_QUEUE])
+      ? data[STORAGE_KEYS.LEADERBOARD_QUEUE]
+      : []
   };
 }
 
@@ -56,7 +114,7 @@ export async function saveStreak(streak) {
 }
 
 export async function saveSettings(settings) {
-  const merged = { ...DEFAULT_SETTINGS, ...settings };
+  const merged = { ...DEFAULT_SETTINGS, ...settings, preferGeminiNano: true };
   await getStorageArea().set({ [STORAGE_KEYS.SETTINGS]: merged });
   return merged;
 }
@@ -83,13 +141,39 @@ export async function saveBadges(badges) {
 }
 
 export async function saveLeaderboardState(lb) {
-  await getStorageArea().set({
-    [STORAGE_KEYS.LEADERBOARD]: lb && typeof lb === 'object'
-      ? { optedIn: Boolean(lb.optedIn), handle: String(lb.handle || '') }
-      : { optedIn: false, handle: '' }
-  });
+  const normalized = normalizeLeaderboardState(lb);
+  await getStorageArea().set({ [STORAGE_KEYS.LEADERBOARD]: normalized });
+
+  const syncStorage = getSyncStorageArea();
+  if (syncStorage?.set) {
+    try {
+      await syncStorage.set({
+        [STORAGE_KEYS.LEADERBOARD]: {
+          optedIn: normalized.optedIn,
+          handle: normalized.handle,
+          historySynced: normalized.historySynced
+        }
+      });
+    } catch {
+      // Ignore sync mirror errors
+    }
+  }
 }
 
 export async function saveLeaderboardDevice(device) {
   await getStorageArea().set({ [STORAGE_KEYS.LEADERBOARD_DEVICE]: device });
+
+  const syncStorage = getSyncStorageArea();
+  if (syncStorage?.set) {
+    try {
+      await syncStorage.set({ [STORAGE_KEYS.LEADERBOARD_DEVICE]: device });
+    } catch {
+      // Ignore sync mirror errors
+    }
+  }
+}
+
+export async function saveLeaderboardQueue(queue) {
+  const safeQueue = Array.isArray(queue) ? queue : [];
+  await getStorageArea().set({ [STORAGE_KEYS.LEADERBOARD_QUEUE]: safeQueue });
 }

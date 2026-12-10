@@ -2,35 +2,41 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  FAST_MODEL_RESPONSE_SCHEMA,
+  SESSION_RUBRIC_SCHEMA,
   SMALL_MODEL_RESPONSE_SCHEMA,
   buildTaskBrief,
   buildPageBrief,
+  buildRubricPrompt,
   buildSmallModelPrompt,
+  parseSessionRubric,
   parseSmallModelOutput,
   reconcileDecision
 } from '../src/classifier/harness.js';
+import { getDomainPrior } from '../src/classifier/domain-rules.js';
 import { classifyLocally } from '../src/classifier/local-scorer.js';
 import {
   checkOllamaStatus,
   classifyWithGeminiNano,
   classifyWithOllama,
+  generateSessionRubric,
   resetGeminiNanoSessions,
-  testGeminiNanoInference
+  testGeminiNanoInference,
+  warmGeminiNanoSession
 } from '../src/classifier/local-ai.js';
 import { createClassifierPipeline } from '../src/classifier/pipeline.js';
 
-test('buildTaskBrief expands terse task abbreviations and ignores completed tasks', () => {
+test('buildTaskBrief formats raw active tasks without static dictionaries and ignores completed tasks', () => {
   const brief = buildTaskBrief([
     { text: 'Review calc hw and db migration', completed: false },
     { title: 'Done ts refactor', completed: true },
-    { title: 'Fix k8s auth bug', completed: false }
+    { title: 'Study Japanese JLPT N2 grammar', completed: false }
   ]);
 
-  assert.match(brief, /calculus/i);
-  assert.match(brief, /database/i);
-  assert.match(brief, /kubernetes/i);
-  assert.match(brief, /authentication/i);
+  assert.match(brief, /1\. Review calc hw and db migration/);
+  assert.match(brief, /2\. Study Japanese JLPT N2 grammar/);
   assert.doesNotMatch(brief, /Done ts refactor/);
+  assert.doesNotMatch(brief, /\[calculus/);
 });
 
 test('buildPageBrief distills URL intent, metadata, and Tier 1 signals', () => {
@@ -243,29 +249,38 @@ test('classifyWithOllama sends JSON Schema + deterministic options and falls bac
   assert.equal(result.relation, 'directly_supports');
 });
 
-test('local scorer + pipeline route mixedSignals pages to tev0.8b and apply reconciliation', async () => {
-  const tasks = [{ id: 't1', text: 'Finish db backend refactor', completed: false }];
+test('local scorer + pipeline route mixedSignals and ambiguous pages to Tier 2 and apply reconciliation', async () => {
+  const tasks = [{ id: 't1', text: 'Finish Postgres SQL refactor', completed: false }];
 
-  // Abbreviation expansion allows Tier 1 to match "db" -> "database", "sql", "postgres"
-  const abbrCheck = classifyLocally(
+  const directOverlapCheck = classifyLocally(
     {
-      url: 'https://medium.com/@eng/postgres-indexing-guide',
+      url: 'https://medium.com/@eng/postgres-sql-indexing-guide',
       hostname: 'medium.com',
-      title: 'Postgres SQL Database Indexing Guide'
+      title: 'Postgres SQL Indexing Guide'
     },
     tasks
   );
-  assert.equal(abbrCheck.verdict, 'allow');
-  assert.ok(abbrCheck.signals.matchedTaskTokens.length > 0);
+  assert.equal(directOverlapCheck.verdict, 'allow');
+  assert.ok(directOverlapCheck.signals.matchedTaskTokens.length > 0);
 
-  // Mixed-signal YouTube coding prank routes to Tier 2 and reconciles contradictory output
-  const mixedPage = {
+  // Structural distraction path (/r/memes/) + direct task overlap -> mixedSignals
+  const mixedReddit = classifyLocally(
+    {
+      url: 'https://www.reddit.com/r/memes/comments/abc/postgres_sql_meme',
+      hostname: 'reddit.com',
+      title: 'Postgres SQL joke meme'
+    },
+    tasks
+  );
+  assert.equal(mixedReddit.signals.mixedSignals, true);
+
+  // Ambiguous dual-use YouTube video routes to Tier 2 and reconciles contradictory output
+  const ambiguousVideo = {
     url: 'https://www.youtube.com/watch?v=prank99',
     hostname: 'www.youtube.com',
-    title: 'Database SQL Server Prank Funny Gameplay Highlights'
+    title: 'Database Server Funny Prank Highlights'
   };
-  const tier1 = classifyLocally(mixedPage, tasks);
-  assert.equal(tier1.signals.mixedSignals, true);
+  const tier1 = classifyLocally(ambiguousVideo, tasks);
   assert.equal(tier1.needsAI, true);
 
   let ollamaCalled = false;
@@ -282,14 +297,14 @@ test('local scorer + pipeline route mixedSignals pages to tev0.8b and apply reco
             relation: 'entertainment_or_feed',
             verdict: 'allow',
             confidence: 0.58,
-            reason: 'Title mentions database keywords.'
+            reason: 'Entertainment video.'
           })
         })
       };
     }
   });
 
-  const decision = await pipeline.classifyPage(mixedPage, {
+  const decision = await pipeline.classifyPage(ambiguousVideo, {
     tasks,
     settings: {
       strictness: 'balanced',
@@ -306,20 +321,8 @@ test('local scorer + pipeline route mixedSignals pages to tev0.8b and apply reco
   assert.equal(decision.pageTopic, 'Funny gaming prank compilation');
 });
 
-test('classifyLocally flags playvalorant.com via compound hostname and avoids false work-inferred with gaming console/guide snippet', () => {
+test('unknown sites with gaming snippet never falsely score as work-inferred and escalate to Gemini Nano', () => {
   const tasks = [{ id: 't1', text: 'Study calculus', completed: false }];
-
-  const emptyTitleDecision = classifyLocally(
-    {
-      url: 'https://playvalorant.com/en-us/',
-      hostname: 'playvalorant.com',
-      title: ''
-    },
-    tasks
-  );
-  assert.ok(emptyTitleDecision.signals.distractionSignal >= 0.22);
-  assert.equal(emptyTitleDecision.needsAI, true);
-  assert.equal(emptyTitleDecision.verdict, 'block');
 
   const snippetDecision = classifyLocally(
     {
@@ -332,7 +335,6 @@ test('classifyLocally flags playvalorant.com via compound hostname and avoids fa
     tasks
   );
   assert.notEqual(snippetDecision.category, 'work-inferred');
-  assert.equal(snippetDecision.verdict, 'block');
   assert.equal(snippetDecision.needsAI, true);
 });
 
@@ -785,24 +787,30 @@ test('classifyLocally escalates short-title unknown sites like VIZ to Gemini Nan
   assert.equal(decision.needsAI, true);
 });
 
-test('task-adaptive scoring allows task-declared sites without distraction penalty while blocking under unrelated tasks', () => {
-  const page = {
-    url: 'https://playvalorant.com/en-us/',
-    hostname: 'playvalorant.com',
-    title: 'VALORANT Overview'
-  };
+test('domain-agnostic direct task overlap works for arbitrary subjects and task-mentioned sites', () => {
+  const jlptRes = classifyLocally(
+    {
+      url: 'https://jlpt-sensei.example/jlpt-n2-grammar-list/',
+      hostname: 'jlpt-sensei.example',
+      title: 'JLPT N2 Grammar Notes'
+    },
+    [{ text: 'Japanese JLPT N2 grammar', completed: false }]
+  );
+  assert.equal(jlptRes.verdict, 'allow');
+  assert.ok(jlptRes.signals.taskRelevance >= 0.30);
+  assert.ok(jlptRes.signals.matchedTaskTokens.includes('jlpt'));
 
-  const unrelatedDecision = classifyLocally(page, [
-    { text: 'Solve calculus problem set', completed: false }
-  ]);
-  assert.equal(unrelatedDecision.verdict, 'block');
-
-  const taskDeclaredDecision = classifyLocally(page, [
-    { text: 'Analyze Valorant esports HUD design', completed: false }
-  ]);
-  assert.equal(taskDeclaredDecision.verdict, 'allow');
-  assert.equal(taskDeclaredDecision.signals.distractionSignal, 0);
-  assert.equal(taskDeclaredDecision.needsAI, true);
+  const siteMentionRes = classifyLocally(
+    {
+      url: 'https://playvalorant.com/en-us/',
+      hostname: 'playvalorant.com',
+      title: 'VALORANT Overview'
+    },
+    [{ text: 'Analyze playvalorant esports HUD design', completed: false }]
+  );
+  assert.equal(siteMentionRes.verdict, 'allow');
+  assert.equal(siteMentionRes.signals.taskExplicitlyMentionsSite, true);
+  assert.equal(siteMentionRes.signals.distractionSignal, 0);
 });
 
 test('distraction-prior domains escalate to Gemini Nano when page aligns with listed task', () => {
@@ -873,4 +881,522 @@ test('buildSmallModelPrompt includes taskMentionsSite and Task-First Adaptive gu
 
   assert.match(systemPrompt, /Task-First Adaptive rule:/);
   assert.match(userPrompt, /taskMentionsSite=true/);
+});
+
+test('FAST_MODEL_RESPONSE_SCHEMA, compact prompt, and synthesized reason work cleanly in fast mode', () => {
+  const { systemPrompt, userPrompt } = buildSmallModelPrompt(
+    {
+      url: 'https://kodansha.us/series/example/',
+      hostname: 'kodansha.us',
+      title: 'Example Manga Series',
+      headings: ['H1', 'H2', 'H3', 'H4'],
+      snippet: 'A'.repeat(280)
+    },
+    [{ text: 'Study linear algebra', completed: false }],
+    'balanced',
+    null,
+    { fast: true }
+  );
+
+  assert.match(systemPrompt, /compact JSON/i);
+  assert.doesNotMatch(userPrompt, /H3/);
+  const contentLine = userPrompt.split('\n').find((line) => line.startsWith('Content:'));
+  assert.ok(contentLine && contentLine.length < 170);
+
+  assert.deepEqual(FAST_MODEL_RESPONSE_SCHEMA.required, [
+    'matches_task',
+    'relation',
+    'verdict',
+    'confidence'
+  ]);
+
+  const parsed = parseSmallModelOutput(
+    '{"matches_task":false,"relation":"entertainment_or_feed","verdict":"block","confidence":0.94}',
+    'balanced',
+    { hostname: 'kodansha.us' }
+  );
+  assert.equal(parsed.matchesTask, false);
+  assert.equal(parsed.verdict, 'block');
+  assert.equal(parsed.relation, 'entertainment_or_feed');
+  assert.match(parsed.reason, /kodansha\.us/);
+});
+
+test('warmGeminiNanoSession pre-warms fast base session and first classification clones it', async () => {
+  let createCalls = 0;
+  let cloneCalls = 0;
+  let promptCalls = 0;
+
+  const mockEnv = {
+    LanguageModel: {
+      availability: async () => 'available',
+      create: async () => {
+        createCalls += 1;
+        return {
+          clone: async () => {
+            cloneCalls += 1;
+            return {
+              prompt: async (_p, opts) => {
+                promptCalls += 1;
+                assert.deepEqual(opts?.responseConstraint, FAST_MODEL_RESPONSE_SCHEMA);
+                return JSON.stringify({
+                  relation: 'entertainment_or_feed',
+                  verdict: 'block',
+                  confidence: 0.91
+                });
+              },
+              destroy: () => {}
+            };
+          },
+          destroy: () => {}
+        };
+      }
+    }
+  };
+
+  const warmed = await warmGeminiNanoSession('balanced', { fast: true, env: mockEnv });
+  assert.equal(warmed, true);
+  assert.equal(createCalls, 1);
+
+  const res = await classifyWithGeminiNano(
+    { url: 'https://kodansha.us/', hostname: 'kodansha.us', title: 'Kodansha Manga' },
+    [{ text: 'Study linear algebra', completed: false }],
+    { strictness: 'balanced', fast: true, env: mockEnv }
+  );
+
+  assert.equal(res.verdict, 'block');
+  assert.equal(createCalls, 1);
+  assert.equal(cloneCalls, 1);
+  assert.equal(promptCalls, 1);
+
+  resetGeminiNanoSessions(mockEnv);
+});
+
+test('host-level consensus cache hits across pages on unknown domains and skips dual-use sites', async () => {
+  let nanoCalls = 0;
+  const mockEnv = {
+    LanguageModel: {
+      availability: async () => 'available',
+      create: async () => ({
+        prompt: async () => {
+          nanoCalls += 1;
+          return JSON.stringify({
+            relation: 'entertainment_or_feed',
+            verdict: 'block',
+            confidence: 0.92
+          });
+        },
+        destroy: () => {}
+      })
+    }
+  };
+
+  const pipeline = createClassifierPipeline({ env: mockEnv });
+  const mathTasks = [{ id: 't1', text: 'Study linear algebra', completed: false }];
+  const settings = { preferGeminiNano: true, ollamaEnabled: false, strictness: 'balanced' };
+
+  const p1 = await pipeline.classifyPage(
+    { url: 'https://kodansha.us/series/a', hostname: 'kodansha.us', title: 'Series A Manga' },
+    { tasks: mathTasks, settings, fast: true }
+  );
+  assert.equal(p1.verdict, 'block');
+  assert.equal(p1.cached, false);
+  assert.equal(nanoCalls, 1);
+
+  const p2 = await pipeline.classifyPage(
+    { url: 'https://kodansha.us/series/b', hostname: 'kodansha.us', title: 'Series B Manga' },
+    { tasks: mathTasks, settings, fast: true }
+  );
+  assert.equal(p2.verdict, 'block');
+  assert.equal(p2.cached, true);
+  assert.equal(p2.hostCached, true);
+  assert.equal(nanoCalls, 1);
+
+  // Task change misses host cache
+  const changedTasks = [{ id: 't2', text: 'Research Kodansha localization style', completed: false }];
+  const p3 = await pipeline.classifyPage(
+    { url: 'https://kodansha.us/series/b', hostname: 'kodansha.us', title: 'Series B Manga' },
+    { tasks: changedTasks, settings, fast: true }
+  );
+  assert.equal(p3.cached, false);
+  assert.equal(nanoCalls, 2);
+
+  // Dual-use sites never share host cache across distinct pages
+  await pipeline.classifyPage(
+    { url: 'https://www.youtube.com/watch?v=vid1', hostname: 'youtube.com', title: 'Video 1 Showcase' },
+    { tasks: mathTasks, settings, fast: true }
+  );
+  await pipeline.classifyPage(
+    { url: 'https://www.youtube.com/watch?v=vid2', hostname: 'youtube.com', title: 'Video 2 Showcase' },
+    { tasks: mathTasks, settings, fast: true }
+  );
+  assert.equal(nanoCalls, 4);
+});
+
+test('pipeline storage persistence adapter hydrates new pipeline instances and clearCache wipes it', async () => {
+  let backingStore = null;
+  const storageAdapter = {
+    async get() {
+      return backingStore;
+    },
+    async set(data) {
+      backingStore = data;
+    },
+    async remove() {
+      backingStore = null;
+    }
+  };
+
+  let nanoCalls = 0;
+  const mockEnv = {
+    LanguageModel: {
+      availability: async () => 'available',
+      create: async () => ({
+        prompt: async () => {
+          nanoCalls += 1;
+          return JSON.stringify({
+            relation: 'unrelated_topic',
+            verdict: 'block',
+            confidence: 0.9
+          });
+        },
+        destroy: () => {}
+      })
+    }
+  };
+
+  const page = { url: 'https://unknown-blog.example/post/1', hostname: 'unknown-blog.example', title: 'Hobby Post' };
+  const opts = {
+    tasks: [{ id: 't1', text: 'Study biology notes', completed: false }],
+    settings: { preferGeminiNano: true, ollamaEnabled: false, strictness: 'balanced' },
+    fast: true
+  };
+
+  const pipelineA = createClassifierPipeline({ env: mockEnv, storage: storageAdapter });
+  const rA = await pipelineA.classifyPage(page, opts);
+  assert.equal(rA.cached, false);
+  assert.equal(nanoCalls, 1);
+  assert.ok(backingStore && Array.isArray(backingStore.urls) && backingStore.urls.length === 1);
+
+  const pipelineB = createClassifierPipeline({ env: mockEnv, storage: storageAdapter });
+  const rB = await pipelineB.classifyPage(page, opts);
+  assert.equal(rB.cached, true);
+  assert.equal(nanoCalls, 1);
+
+  pipelineB.clearCache();
+  await Promise.resolve();
+  assert.equal(backingStore, null);
+});
+
+test('Canvas LMS and academic platforms allow cleanly on homework task in both balanced and strict modes', () => {
+  const hwTasks = [{ id: 't1', text: 'homework', completed: false }];
+  const lmsPages = [
+    { url: 'https://canvas.instructure.com/courses/12345/assignments', hostname: 'canvas.instructure.com', title: 'Dashboard' },
+    { url: 'https://myschool.instructure.com/', hostname: 'myschool.instructure.com', title: 'Home' },
+    { url: 'https://canvas.mit.edu/courses/123', hostname: 'canvas.mit.edu', title: 'Courses' },
+    { url: 'https://www.gradescope.com/courses/123', hostname: 'gradescope.com', title: 'Gradescope' }
+  ];
+
+  for (const page of lmsPages) {
+    const bal = classifyLocally(page, hwTasks, { strictness: 'balanced' });
+    assert.equal(bal.verdict, 'allow');
+    assert.equal(bal.needsAI, false);
+
+    const strict = classifyLocally(page, hwTasks, { strictness: 'strict' });
+    assert.equal(strict.verdict, 'allow');
+    assert.equal(strict.needsAI, false);
+  }
+});
+
+test('prompt includes Benefit-of-the-doubt rule and raw tasks without static expansion', () => {
+  const brief = buildTaskBrief([{ text: 'homework', completed: false }]);
+  assert.equal(brief, '1. homework');
+
+  const { systemPrompt } = buildSmallModelPrompt(
+    { url: 'https://portal.example.org/dashboard', hostname: 'portal.example.org', title: 'Dashboard' },
+    [{ text: 'homework', completed: false }]
+  );
+  assert.match(systemPrompt, /Benefit-of-the-doubt rule:/);
+});
+
+test('host-level cache does not lock out entire unknown domain on unrelated_topic blocks', async () => {
+  let nanoCalls = 0;
+  const mockEnv = {
+    LanguageModel: {
+      availability: async () => 'available',
+      create: async () => ({
+        prompt: async () => {
+          nanoCalls += 1;
+          return JSON.stringify({
+            relation: 'unrelated_topic',
+            verdict: 'block',
+            confidence: 0.92
+          });
+        },
+        destroy: () => {}
+      })
+    }
+  };
+
+  const pipeline = createClassifierPipeline({ env: mockEnv });
+  const tasks = [{ id: 't1', text: 'homework', completed: false }];
+  const settings = { preferGeminiNano: true, ollamaEnabled: false, strictness: 'balanced' };
+
+  const p1 = await pipeline.classifyPage(
+    { url: 'https://mixed-site.example/offtopic-news', hostname: 'mixed-site.example', title: 'Sports News' },
+    { tasks, settings, fast: true }
+  );
+  assert.equal(p1.verdict, 'block');
+  assert.equal(p1.cached, false);
+  assert.equal(nanoCalls, 1);
+
+  const p2 = await pipeline.classifyPage(
+    { url: 'https://mixed-site.example/campus-event', hostname: 'mixed-site.example', title: 'Campus Event Notice' },
+    { tasks, settings, fast: true }
+  );
+  assert.equal(p2.cached, false);
+  assert.equal(p2.hostCached, undefined);
+  assert.equal(nanoCalls, 2);
+});
+
+test('search engines allow cleanly as navigation utilities while subdomains retain specific priors', () => {
+  const hwTasks = [{ id: 't1', text: 'homework', completed: false }];
+  const searchCases = [
+    { url: 'https://www.google.com/', hostname: 'google.com', title: 'Google' },
+    { url: 'https://www.google.com/search?q=canvas', hostname: 'google.com', title: 'canvas - Google Search' },
+    { url: 'https://www.google.com/search?q=valorant', hostname: 'google.com', title: 'valorant - Google Search' },
+    { url: 'https://duckduckgo.com/?q=linear+algebra', hostname: 'duckduckgo.com', title: 'linear algebra at DuckDuckGo' }
+  ];
+
+  for (const page of searchCases) {
+    const res = classifyLocally(page, hwTasks, { strictness: 'strict' });
+    assert.equal(res.verdict, 'allow');
+    assert.equal(res.category, 'search-engine');
+    assert.equal(res.needsAI, false);
+  }
+
+  assert.equal(getDomainPrior('docs.google.com'), 'work');
+  assert.equal(getDomainPrior('accounts.google.com'), 'auth');
+  assert.equal(getDomainPrior('play.google.com'), 'unknown');
+});
+
+test('query-driven URLs never populate or hit host-level consensus cache', async () => {
+  let nanoCalls = 0;
+  const mockEnv = {
+    LanguageModel: {
+      availability: async () => 'available',
+      create: async () => ({
+        prompt: async () => {
+          nanoCalls += 1;
+          return JSON.stringify(
+            nanoCalls === 1
+              ? { relation: 'entertainment_or_feed', verdict: 'block', confidence: 0.94 }
+              : { relation: 'directly_supports', verdict: 'allow', confidence: 0.95 }
+          );
+        },
+        destroy: () => {}
+      })
+    }
+  };
+
+  const pipeline = createClassifierPipeline({ env: mockEnv });
+  const tasks = [{ id: 't1', text: 'Study calculus', completed: false }];
+  const settings = { preferGeminiNano: true, ollamaEnabled: false, strictness: 'balanced' };
+
+  const q1 = await pipeline.classifyPage(
+    { url: 'https://unknown-site.example/search?q=valorant', hostname: 'unknown-site.example', title: 'Search: valorant' },
+    { tasks, settings, fast: true }
+  );
+  assert.equal(q1.verdict, 'block');
+  assert.equal(nanoCalls, 1);
+
+  const q2 = await pipeline.classifyPage(
+    { url: 'https://unknown-site.example/search?q=tangent', hostname: 'unknown-site.example', title: 'Search: tangent' },
+    { tasks, settings, fast: true }
+  );
+  assert.equal(q2.verdict, 'allow');
+  assert.equal(q2.cached, false);
+  assert.equal(q2.hostCached, undefined);
+  assert.equal(nanoCalls, 2);
+});
+
+test('buildPageBrief emits Schema.org types and DOM structural cues', () => {
+  const brief = buildPageBrief({
+    url: 'https://unknown-academy.example/lesson/1',
+    hostname: 'unknown-academy.example',
+    title: 'Interactive Compiler Lesson',
+    schemaTypes: ['Course', 'LearningResource'],
+    domCues: ['code', 'editor']
+  });
+
+  assert.match(brief, /Schema: Course, LearningResource/);
+  assert.match(brief, /Page Structure: code, editor/);
+});
+
+test('reconcileDecision enforces unknown-domain block confidence floor while preserving high-confidence and feed blocks', () => {
+  const lowConfUnknown = reconcileDecision(
+    {
+      verdict: 'block',
+      confidence: 0.62,
+      category: 'off-topic',
+      reason: 'Uncertain page.',
+      relation: 'unrelated_topic'
+    },
+    { hostname: 'portal.example.org' },
+    [{ text: 'homework', completed: false }],
+    'balanced',
+    { domainPrior: 'unknown', distractionSignal: 0 }
+  );
+  assert.equal(lowConfUnknown.verdict, 'allow');
+  assert.equal(lowConfUnknown.category, 'uncertain-allow');
+  assert.equal(lowConfUnknown.reconciled, true);
+
+  const highConfUnknown = reconcileDecision(
+    {
+      verdict: 'block',
+      confidence: 0.85,
+      category: 'off-topic',
+      reason: 'Sports blog.',
+      relation: 'unrelated_topic'
+    },
+    { hostname: 'sportsblog.example.org' },
+    [{ text: 'homework', completed: false }],
+    'balanced',
+    { domainPrior: 'unknown', distractionSignal: 0 }
+  );
+  assert.equal(highConfUnknown.verdict, 'block');
+  assert.equal(highConfUnknown.reconciled, false);
+
+  const feedLowConf = reconcileDecision(
+    {
+      verdict: 'block',
+      confidence: 0.62,
+      category: 'distraction',
+      reason: 'Social feed.',
+      relation: 'entertainment_or_feed'
+    },
+    { hostname: 'feed.example.org' },
+    [{ text: 'homework', completed: false }],
+    'balanced',
+    { domainPrior: 'unknown', distractionSignal: 0 }
+  );
+  assert.equal(feedLowConf.verdict, 'block');
+});
+
+test('generateSessionRubric uses SESSION_RUBRIC_SCHEMA with constraint fallback and returns null when unavailable', async () => {
+  const seenOpts = [];
+  let destroyed = false;
+  const mockEnv = {
+    LanguageModel: {
+      availability: async () => 'available',
+      create: async () => ({
+        prompt: async (_prompt, opts) => {
+          seenOpts.push(opts || null);
+          if (opts?.responseConstraint) {
+            throw new Error('responseConstraint not supported');
+          }
+          return JSON.stringify({
+            needed_topics: ['renal physiology', 'nephron filtration'],
+            allowed_tools: ['pubmed', 'university portal'],
+            off_task_distractions: ['gaming streams', 'sports news']
+          });
+        },
+        destroy: () => {
+          destroyed = true;
+        }
+      })
+    }
+  };
+
+  const rubric = await generateSessionRubric(
+    [{ id: '1', text: 'Finish nephrology case study', completed: false }],
+    { env: mockEnv }
+  );
+
+  assert.equal(seenOpts.length, 2);
+  assert.deepEqual(seenOpts[0].responseConstraint, SESSION_RUBRIC_SCHEMA);
+  assert.equal(destroyed, true);
+  assert.deepEqual(rubric.needed_topics, ['renal physiology', 'nephron filtration']);
+  assert.deepEqual(rubric.allowed_tools, ['pubmed', 'university portal']);
+  assert.deepEqual(rubric.off_task_distractions, ['gaming streams', 'sports news']);
+
+  const unavail = await generateSessionRubric([{ text: 'Study physics', completed: false }], { env: {} });
+  assert.equal(unavail, null);
+});
+
+test('buildSmallModelPrompt injects SESSION RUBRIC and pipeline.warmRubric caches and persists across calls', async () => {
+  let backingStore = null;
+  const storage = {
+    async get() {
+      return backingStore;
+    },
+    async set(data) {
+      backingStore = data;
+    },
+    async remove() {
+      backingStore = null;
+    }
+  };
+
+  let rubricCreates = 0;
+  let seenPrompts = [];
+  const mockEnv = {
+    LanguageModel: {
+      availability: async () => 'available',
+      create: async (createOpts) => {
+        const sys = createOpts?.initialPrompts?.[0]?.content || '';
+        const isRubricSession = sys.includes('classification rubric');
+        if (isRubricSession) rubricCreates += 1;
+        return {
+          prompt: async (userPrompt) => {
+            seenPrompts.push(userPrompt);
+            if (isRubricSession) {
+              return JSON.stringify({
+                needed_topics: ['music theory', 'counterpoint'],
+                allowed_tools: ['sheet music library', 'ear training app'],
+                off_task_distractions: ['short videos', 'entertainment feeds']
+              });
+            }
+            return JSON.stringify({
+              matches_task: true,
+              relation: 'directly_supports',
+              verdict: 'allow',
+              confidence: 0.94
+            });
+          },
+          destroy: () => {}
+        };
+      }
+    }
+  };
+
+  const tasks = [{ id: 't1', text: 'Practice four-part counterpoint writing', completed: false }];
+  const pipeline = createClassifierPipeline({ env: mockEnv, storage });
+
+  const warmed = await pipeline.warmRubric(tasks, { preferGeminiNano: true });
+  assert.ok(warmed && warmed.needed_topics.includes('counterpoint'));
+  assert.equal(rubricCreates, 1);
+  assert.ok(backingStore && Array.isArray(backingStore.rubrics) && backingStore.rubrics.length === 1);
+
+  // Calling warmRubric again hits memory cache without generating again
+  await pipeline.warmRubric(tasks, { preferGeminiNano: true });
+  assert.equal(rubricCreates, 1);
+
+  // Subsequent classification injects SESSION RUBRIC directly into userPrompt
+  const decision = await pipeline.classifyPage(
+    { url: 'https://musictheory.example/counterpoint/species-1', hostname: 'musictheory.example', title: 'Species Counterpoint Guide' },
+    { tasks, settings: { preferGeminiNano: true, ollamaEnabled: false }, fast: true }
+  );
+  assert.equal(decision.verdict, 'allow');
+  assert.match(seenPrompts[seenPrompts.length - 1], /SESSION RUBRIC:/);
+  assert.match(seenPrompts[seenPrompts.length - 1], /counterpoint/);
+
+  // New pipeline sharing storage hydrates rubric and wipes cleanly on clearCache()
+  const pipelineB = createClassifierPipeline({ env: mockEnv, storage });
+  const warmedB = await pipelineB.warmRubric(tasks, { preferGeminiNano: true });
+  assert.deepEqual(warmedB, warmed);
+  assert.equal(rubricCreates, 1);
+
+  pipelineB.clearCache();
+  await Promise.resolve();
+  assert.equal(backingStore, null);
 });

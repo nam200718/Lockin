@@ -65,6 +65,27 @@ export const WORK_DOMAINS = [
   'coursera.org',
   'edx.org',
   'khanacademy.org',
+  'instructure.com',
+  'classroom.google.com',
+  'blackboard.com',
+  'schoology.com',
+  'gradescope.com',
+  'piazza.com',
+  'edstem.org',
+  'quizlet.com',
+  'ankiweb.net',
+  'desmos.com',
+  'wolframalpha.com',
+  'geogebra.org',
+  'brightspace.com',
+  'd2l.com',
+  'moodle.org',
+  'turnitin.com',
+  'webassign.net',
+  'cengage.com',
+  'pearson.com',
+  'colab.research.google.com',
+  'jupyter.org',
   'leetcode.com',
   'hackerrank.com',
   'w3schools.com',
@@ -96,7 +117,14 @@ export const WORK_SUBDOMAIN_PREFIXES = [
   'dashboard.',
   'app.',
   'workspace.',
-  'classroom.'
+  'classroom.',
+  'canvas.',
+  'lms.',
+  'moodle.',
+  'courses.',
+  'course.',
+  'blackboard.',
+  'grades.'
 ];
 
 export const DISTRACTION_DOMAINS = [
@@ -161,6 +189,17 @@ export const DUAL_USE_DOMAINS = [
   'dev.to',
   'hashnode.com',
   'vimeo.com'
+];
+
+export const SEARCH_ENGINE_DOMAINS = [
+  'google.com',
+  'bing.com',
+  'duckduckgo.com',
+  'search.brave.com',
+  'kagi.com',
+  'ecosia.org',
+  'startpage.com',
+  'search.yahoo.com'
 ];
 
 /**
@@ -247,6 +286,7 @@ export function getDomainPrior(hostname) {
   if (matchesDomainList(host, DISTRACTION_DOMAINS)) return 'distraction';
   if (matchesDomainList(host, DUAL_USE_DOMAINS)) return 'dual-use';
   if (matchesDomainList(host, WORK_DOMAINS)) return 'work';
+  if (SEARCH_ENGINE_DOMAINS.includes(host)) return 'search';
 
   if (WORK_SUBDOMAIN_PREFIXES.some((prefix) => host.startsWith(prefix))) {
     return 'work';

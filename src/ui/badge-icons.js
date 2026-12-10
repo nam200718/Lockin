@@ -3,16 +3,16 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const TIER_PALETTES = Object.freeze({
   copper: { fill: '#9a5b32', stroke: '#7c4523', inner: '#fdf8f4' },
   brass: { fill: '#a16207', stroke: '#7c4a03', inner: '#fefcf3' },
-  pine: { fill: '#14532d', stroke: '#0d3b1f', inner: '#f3faf5' },
+  pine: { fill: '#b82962', stroke: '#8f1d4b', inner: '#fdf2f6' },
   steel: { fill: '#334155', stroke: '#1e293b', inner: '#f8fafc' },
   gold: { fill: '#a67c1e', stroke: '#7d5b10', inner: '#fffdf5' },
-  obsidian: { fill: '#141615', stroke: '#000000', inner: '#f6f7f5' }
+  obsidian: { fill: '#26131c', stroke: '#000000', inner: '#fdf2f6' }
 });
 
 const LOCKED_PALETTE = Object.freeze({
-  fill: '#f6f7f5',
-  stroke: '#c3c8c0',
-  inner: '#b3b9b0'
+  fill: '#fdf2f6',
+  stroke: '#dfb6c7',
+  inner: '#cfa4b6'
 });
 
 function el(tag, attrs = {}) {

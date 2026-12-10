@@ -12,7 +12,7 @@
     <section class="blocked-sheet">
       <header class="sheet-header">
         <div class="brand">
-          <img src="../../icons/icon-32.png" alt="Lockin" class="brand-icon">
+          <img src="../../icons/icon-128.png" alt="Lockin" class="brand-icon">
           <span class="brand-name">Lockin</span>
         </div>
         <span id="countdown-pill" class="countdown-meta tabular">Focus session active</span>
@@ -21,36 +21,8 @@
       <div class="headline-block">
         <h1 class="blocked-title">Site blocked</h1>
         <p class="blocked-subtitle">
-          <strong id="blocked-host">This site</strong> is blocked during your active focus session.
+          <strong id="blocked-host">This site</strong> is blocked during your focus session.
         </p>
-      </div>
-
-      <dl class="meta-list">
-        <div class="meta-row">
-          <dt>Page</dt>
-          <dd id="blocked-page-title">Unavailable</dd>
-        </div>
-        <div class="meta-row">
-          <dt>URL</dt>
-          <dd id="blocked-url" class="url-val">Unavailable</dd>
-        </div>
-        <div class="meta-row">
-          <dt>Reason</dt>
-          <dd id="blocked-reason">Identified as off-task distraction.</dd>
-        </div>
-        <div class="meta-row">
-          <dt>Engine</dt>
-          <dd id="blocked-engine">Local classifier</dd>
-        </div>
-        <div class="meta-row">
-          <dt>Category</dt>
-          <dd id="blocked-category">Distraction</dd>
-        </div>
-      </dl>
-
-      <div class="tasks-section">
-        <h2>Active tasks</h2>
-        <ul id="active-tasks-list" class="tasks-list"></ul>
       </div>
 
       <div id="break-unblocked-banner" class="break-unblocked-banner hidden">
@@ -61,9 +33,12 @@
       <div id="status-msg" class="status-msg hidden"></div>
 
       <div class="actions-row">
-        <button id="back-to-work-btn" class="btn btn-primary" type="button">Back to work</button>
+        <button id="back-to-work-btn" class="btn btn-primary" type="button">Go back</button>
         <button id="false-positive-btn" class="btn btn-secondary" type="button">
-          Allow for this session
+          Unblock for session
+        </button>
+        <button id="always-allow-btn" class="btn btn-ghost" type="button">
+          Always unblock
         </button>
       </div>
     </section>

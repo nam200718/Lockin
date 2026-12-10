@@ -4,12 +4,14 @@ import { createInitialStreakState, getRecentDaysActivity } from '../core/streak.
 import { createBadgeSvg } from '../ui/badge-icons.js';
 
 let selectedBadgeId = null;
+let selectedHistoryDateKey = null;
 let selectedLbWindow = 'weekly';
+let currentLeaderboardMeta = { pendingSyncCount: 0, lastSyncError: '' };
+let liveRefreshTimer = null;
 
 const els = {
   saveToast: document.getElementById('save-toast'),
   nanoStatusBadge: document.getElementById('nano-status-badge'),
-  preferNanoCheckbox: document.getElementById('prefer-nano-checkbox'),
   downloadNanoBtn: document.getElementById('download-nano-btn'),
   testNanoBtn: document.getElementById('test-nano-btn'),
   nanoProgressText: document.getElementById('nano-progress-text'),
@@ -26,32 +28,36 @@ const els = {
   statLongestStreak: document.getElementById('stat-longest-streak'),
   statTotalMinutes: document.getElementById('stat-total-minutes'),
   statCompletedVsStopped: document.getElementById('stat-completed-vs-stopped'),
+  completionRatioMeta: document.getElementById('completion-ratio-meta'),
+  completionBarCompleted: document.getElementById('completion-bar-completed'),
+  completionBarStopped: document.getElementById('completion-bar-stopped'),
   badgeCountMeta: document.getElementById('badge-count-meta'),
   badgesGrid: document.getElementById('badges-grid'),
   badgeDetailBar: document.getElementById('badge-detail-bar'),
+  history14Summary: document.getElementById('history-14-summary'),
+  historyYMax: document.getElementById('history-y-max'),
+  historyYMid: document.getElementById('history-y-mid'),
   history14Grid: document.getElementById('history-14-grid'),
+  historyDetailBar: document.getElementById('history-detail-bar'),
   resetStatsBtn: document.getElementById('reset-stats-btn'),
 
   lbCurrentHandle: document.getElementById('lb-current-handle'),
   lbJoinPanel: document.getElementById('lb-join-panel'),
   lbHandleInput: document.getElementById('lb-handle-input'),
   lbJoinBtn: document.getElementById('lb-join-btn'),
+  lbRestoreInput: document.getElementById('lb-restore-input'),
+  lbRestoreBtn: document.getElementById('lb-restore-btn'),
   lbBoardPanel: document.getElementById('lb-board-panel'),
   lbWindowSwitch: document.getElementById('lb-window-switch'),
   lbRefreshBtn: document.getElementById('lb-refresh-btn'),
+  lbCopyKeyBtn: document.getElementById('lb-copy-key-btn'),
   lbLeaveBtn: document.getElementById('lb-leave-btn'),
   lbTbody: document.getElementById('lb-tbody'),
   lbStatusMsg: document.getElementById('lb-status-msg'),
 
   alwaysAllowTextarea: document.getElementById('always-allow-textarea'),
   alwaysBlockTextarea: document.getElementById('always-block-textarea'),
-  saveRulesBtn: document.getElementById('save-rules-btn'),
-
-  testerTasksInput: document.getElementById('tester-tasks-input'),
-  testerUrlInput: document.getElementById('tester-url-input'),
-  testerTitleInput: document.getElementById('tester-title-input'),
-  runTestBtn: document.getElementById('run-test-btn'),
-  testerOutput: document.getElementById('tester-output')
+  saveRulesBtn: document.getElementById('save-rules-btn')
 };
 
 async function sendAction(type, payload = {}) {
@@ -90,29 +96,23 @@ async function refreshNanoStatus() {
 
   const nano = swNano || pageNano;
   if (nano.status === 'available') {
-    els.nanoStatusBadge.textContent =
-      swNano && pageNano.status !== swNano.status
-        ? `Ready in background (${nano.api}; page: ${pageNano.status})`
-        : `Ready (${nano.api})`;
+    els.nanoStatusBadge.textContent = 'Ready';
     els.downloadNanoBtn.disabled = true;
-    els.downloadNanoBtn.textContent = 'Gemini Nano ready';
+    els.downloadNanoBtn.textContent = 'Ready';
     els.testNanoBtn.disabled = false;
   } else if (nano.status === 'downloadable') {
-    els.nanoStatusBadge.textContent = 'Supported, ready to download';
+    els.nanoStatusBadge.textContent = 'Ready to download';
     els.downloadNanoBtn.disabled = false;
-    els.downloadNanoBtn.textContent = 'Download Gemini Nano';
+    els.downloadNanoBtn.textContent = 'Download';
     els.testNanoBtn.disabled = true;
   } else if (nano.status === 'downloading') {
-    els.nanoStatusBadge.textContent = 'Downloading in background';
+    els.nanoStatusBadge.textContent = 'Downloading';
     els.downloadNanoBtn.disabled = true;
     els.testNanoBtn.disabled = true;
   } else {
-    els.nanoStatusBadge.textContent =
-      swNano && pageNano.status !== swNano.status
-        ? `Unavailable in background (page: ${pageNano.status})`
-        : 'Unavailable in this Chrome profile';
+    els.nanoStatusBadge.textContent = 'Unavailable';
     els.downloadNanoBtn.disabled = false;
-    els.downloadNanoBtn.textContent = 'Retry check';
+    els.downloadNanoBtn.textContent = 'Retry';
     els.testNanoBtn.disabled = true;
   }
 }
@@ -126,9 +126,9 @@ function updateBadgeDetail(badge) {
   if (badge.unlocked) {
     const repeatStr = badge.timesEarned > 1 ? ` · Earned ${badge.timesEarned} times` : '';
     const minsStr = badge.focusMinutesAtUnlock !== null ? ` · ${badge.focusMinutesAtUnlock}m total focus at unlock` : '';
-    els.badgeDetailBar.textContent = `${badge.label} badge unlocked on ${badge.firstUnlockedDate}${minsStr}${repeatStr}.`;
+    els.badgeDetailBar.textContent = `${badge.label} (${badge.milestoneDays}d) · unlocked ${badge.firstUnlockedDate}${minsStr}${repeatStr}.`;
   } else {
-    els.badgeDetailBar.textContent = `${badge.label} badge: ${badge.remainingDays} consecutive focus day${badge.remainingDays === 1 ? '' : 's'} remaining.`;
+    els.badgeDetailBar.textContent = `${badge.label} (${badge.milestoneDays}d): ${badge.remainingDays} consecutive focus day${badge.remainingDays === 1 ? '' : 's'} remaining.`;
   }
 }
 
@@ -138,7 +138,7 @@ function renderBadges(badges = []) {
     : getBadgeShowcase({}, { currentStreak: 0 });
   const unlockedCount = list.filter((b) => b.unlocked).length;
 
-  els.badgeCountMeta.textContent = `${unlockedCount} of ${list.length} unlocked`;
+  els.badgeCountMeta.textContent = `${unlockedCount} / ${list.length}`;
   els.badgesGrid.replaceChildren();
 
   for (const badge of list) {
@@ -200,6 +200,16 @@ function renderBadges(badges = []) {
   }
 }
 
+function updateHistoryDetail(day) {
+  if (!day) {
+    els.historyDetailBar.classList.add('hidden');
+    return;
+  }
+  els.historyDetailBar.classList.remove('hidden');
+  els.historyDetailBar.textContent =
+    `${day.label} ${day.shortDate} (${day.dateKey}) · ${day.minutes}m focus · ${day.sessions} completed · ${day.stoppedEarly} stopped early`;
+}
+
 function renderAnalytics(state) {
   const eff = state.effectiveStreak;
   els.statCurrentStreak.textContent = String(eff.currentStreak);
@@ -207,34 +217,131 @@ function renderAnalytics(state) {
   els.statTotalMinutes.textContent = `${eff.totalFocusMinutes}m`;
   els.statCompletedVsStopped.textContent = `${eff.totalCompletedSessions} / ${eff.totalStoppedEarly}`;
 
+  const completed = eff.totalCompletedSessions || 0;
+  const stopped = eff.totalStoppedEarly || 0;
+  const totalAttempts = completed + stopped;
+  if (totalAttempts === 0) {
+    els.completionBarCompleted.style.width = '0%';
+    els.completionBarStopped.style.width = '0%';
+    els.completionRatioMeta.textContent = 'No sessions';
+  } else {
+    const completedPct = Math.round((completed / totalAttempts) * 100);
+    const stoppedPct = 100 - completedPct;
+    els.completionBarCompleted.style.width = `${completedPct}%`;
+    els.completionBarStopped.style.width = `${stoppedPct}%`;
+    els.completionRatioMeta.textContent =
+      `${completedPct}% · ${completed} done · ${stopped} stopped`;
+  }
+
   renderBadges(state.badges || getBadgeShowcase({}, eff));
 
+  const days = state.history14Days || [];
+  const total14 = days.reduce((sum, d) => sum + (d.minutes || 0), 0);
+  const peak14 = days.reduce((mx, d) => Math.max(mx, d.minutes || 0), 0);
+  const avg14 = days.length ? Math.round(total14 / days.length) : 0;
+
+  els.history14Summary.textContent =
+    total14 > 0 ? `${total14}m total · ${peak14}m peak · ${avg14}m/day avg` : '0m total';
+
+  const niceMax = Math.max(30, Math.ceil(peak14 / 15) * 15);
+  const midVal = Math.round(niceMax / 2);
+  els.historyYMax.textContent = `${niceMax}m`;
+  els.historyYMid.textContent = `${midVal}m`;
+
   els.history14Grid.replaceChildren();
-  for (const day of state.history14Days || []) {
-    const cell = document.createElement('div');
-    cell.className = `history-cell${day.sessions > 0 ? ' completed' : ''}${day.isToday ? ' today' : ''}`;
-    cell.title = `${day.dateKey}: ${day.sessions} session(s), ${day.minutes}m, ${day.stoppedEarly} early stop(s)`;
+  let matchedSelectedDay = null;
 
-    const dateLine = document.createElement('div');
-    dateLine.textContent = day.shortDate;
-    const minLine = document.createElement('strong');
-    minLine.textContent = day.minutes > 0 ? `${day.minutes}m` : '0m';
+  for (const day of days) {
+    const mins = day.minutes || 0;
+    const col = document.createElement('button');
+    col.type = 'button';
+    col.className = `bar-col${day.isToday ? ' today' : ''}${selectedHistoryDateKey === day.dateKey ? ' selected' : ''}`;
+    col.title = `${day.label} ${day.shortDate}: ${mins}m focus, ${day.sessions} completed, ${day.stoppedEarly} stopped early`;
 
-    cell.append(dateLine, minLine);
-    els.history14Grid.appendChild(cell);
+    const slot = document.createElement('div');
+    slot.className = 'bar-slot';
+
+    const val = document.createElement('span');
+    val.className = 'bar-val';
+    val.textContent = mins > 0 ? `${mins}m` : '';
+
+    const fill = document.createElement('div');
+    if (mins > 0) {
+      fill.className = 'bar-fill';
+      fill.style.height = `${Math.max(4, Math.round((mins / niceMax) * 100))}%`;
+    } else if (day.stoppedEarly > 0) {
+      fill.className = 'bar-fill stopped-only';
+    } else {
+      fill.className = 'bar-fill zero';
+    }
+
+    slot.append(val, fill);
+
+    const label = document.createElement('span');
+    label.className = 'bar-label';
+    label.textContent = day.shortDate;
+
+    col.append(slot, label);
+
+    if (selectedHistoryDateKey === day.dateKey) {
+      matchedSelectedDay = day;
+    }
+
+    col.addEventListener('click', () => {
+      if (selectedHistoryDateKey === day.dateKey) {
+        selectedHistoryDateKey = null;
+        col.classList.remove('selected');
+        updateHistoryDetail(null);
+        return;
+      }
+      selectedHistoryDateKey = day.dateKey;
+      for (const node of els.history14Grid.querySelectorAll('.bar-col.selected')) {
+        node.classList.remove('selected');
+      }
+      col.classList.add('selected');
+      updateHistoryDetail(day);
+    });
+
+    els.history14Grid.appendChild(col);
+  }
+
+  if (selectedHistoryDateKey && matchedSelectedDay) {
+    updateHistoryDetail(matchedSelectedDay);
+  } else {
+    updateHistoryDetail(null);
   }
 }
 
-function renderSettings(settings) {
-  els.preferNanoCheckbox.checked = Boolean(settings.preferGeminiNano);
-  els.strictnessSelect.value = settings.strictness || 'balanced';
-  els.defaultModeSelect.value = settings.defaultMode === 'pomodoro' ? 'pomodoro' : 'single';
-  els.defaultPomoCycles.value = String(settings.pomodoroCycles ?? 4);
-  els.defaultPomoWork.value = String(settings.pomodoroWorkMinutes ?? 25);
-  els.defaultPomoShort.value = String(settings.pomodoroShortBreakMinutes ?? 5);
-  els.defaultPomoLong.value = String(settings.pomodoroLongBreakMinutes ?? 15);
-  els.alwaysAllowTextarea.value = (settings.alwaysAllowDomains || []).join('\n');
-  els.alwaysBlockTextarea.value = (settings.alwaysBlockDomains || []).join('\n');
+function setFieldValueIfUnfocused(el, nextValue, preserveFocused) {
+  if (!el || (preserveFocused && document.activeElement === el)) return;
+  if (el.type === 'checkbox') {
+    el.checked = Boolean(nextValue);
+  } else {
+    el.value = String(nextValue);
+  }
+}
+
+function renderSettings(settings, { preserveFocused = false } = {}) {
+  setFieldValueIfUnfocused(els.strictnessSelect, settings.strictness || 'balanced', preserveFocused);
+  setFieldValueIfUnfocused(
+    els.defaultModeSelect,
+    settings.defaultMode === 'pomodoro' ? 'pomodoro' : 'single',
+    preserveFocused
+  );
+  setFieldValueIfUnfocused(els.defaultPomoCycles, settings.pomodoroCycles ?? 4, preserveFocused);
+  setFieldValueIfUnfocused(els.defaultPomoWork, settings.pomodoroWorkMinutes ?? 25, preserveFocused);
+  setFieldValueIfUnfocused(els.defaultPomoShort, settings.pomodoroShortBreakMinutes ?? 5, preserveFocused);
+  setFieldValueIfUnfocused(els.defaultPomoLong, settings.pomodoroLongBreakMinutes ?? 15, preserveFocused);
+  setFieldValueIfUnfocused(
+    els.alwaysAllowTextarea,
+    (settings.alwaysAllowDomains || []).join('\n'),
+    preserveFocused
+  );
+  setFieldValueIfUnfocused(
+    els.alwaysBlockTextarea,
+    (settings.alwaysBlockDomains || []).join('\n'),
+    preserveFocused
+  );
 }
 
 function setLeaderboardStatus(msg, isError = false) {
@@ -250,13 +357,17 @@ function setLeaderboardStatus(msg, isError = false) {
 
 function renderLeaderboardRows(board) {
   els.lbTbody.replaceChildren();
-  const rows = Array.isArray(board?.rows) ? board.rows : [];
+  const baseRows = Array.isArray(board?.rows) ? board.rows : [];
+  const rows = [...baseRows];
+  if (board?.self && !rows.some((r) => r.isSelf || r.handle === board.self.handle)) {
+    rows.push(board.self);
+  }
   if (rows.length === 0) {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
     td.colSpan = 5;
     td.className = 'muted-text';
-    td.textContent = 'No completed focus sessions recorded yet.';
+    td.textContent = 'No sessions yet.';
     tr.appendChild(td);
     els.lbTbody.appendChild(tr);
     return;
@@ -286,21 +397,42 @@ function renderLeaderboardRows(board) {
   }
 }
 
-async function refreshLeaderboardBoard() {
+function getPendingSyncNotice(meta = currentLeaderboardMeta) {
+  const pending = Number(meta?.pendingSyncCount || 0);
+  const err = String(meta?.lastSyncError || '').trim();
+  if (pending > 0) {
+    const base = `${pending} pending sync`;
+    return err ? `${base} (${err})` : base;
+  }
+  return err;
+}
+
+async function refreshLeaderboardBoard({ silent = false } = {}) {
   try {
-    setLeaderboardStatus('Loading');
+    if (!silent) {
+      setLeaderboardStatus('Loading');
+    }
     const board = await sendAction('LEADERBOARD_FETCH', { window: selectedLbWindow });
     if (board) {
       renderLeaderboardRows(board);
-      setLeaderboardStatus('');
+      const notice = getPendingSyncNotice();
+      setLeaderboardStatus(notice, Boolean(currentLeaderboardMeta.lastSyncError));
     }
   } catch (err) {
     setLeaderboardStatus(err.message, true);
   }
 }
 
-function renderLeaderboardState(leaderboard = { optedIn: false, handle: '' }, initialBoard = null) {
+function renderLeaderboardState(
+  leaderboard = { optedIn: false, handle: '' },
+  initialBoard = null,
+  { silent = false } = {}
+) {
   const optedIn = Boolean(leaderboard?.optedIn);
+  currentLeaderboardMeta = {
+    pendingSyncCount: Number(leaderboard?.pendingSyncCount || 0),
+    lastSyncError: String(leaderboard?.lastSyncError || '')
+  };
   els.lbJoinPanel.classList.toggle('hidden', optedIn);
   els.lbBoardPanel.classList.toggle('hidden', !optedIn);
   els.lbCurrentHandle.classList.toggle('hidden', !optedIn);
@@ -309,9 +441,10 @@ function renderLeaderboardState(leaderboard = { optedIn: false, handle: '' }, in
     els.lbCurrentHandle.textContent = leaderboard.handle || '';
     if (initialBoard) {
       renderLeaderboardRows(initialBoard);
-      setLeaderboardStatus('');
+      const notice = getPendingSyncNotice();
+      setLeaderboardStatus(notice, Boolean(currentLeaderboardMeta.lastSyncError));
     } else {
-      refreshLeaderboardBoard();
+      refreshLeaderboardBoard({ silent });
     }
   } else {
     els.lbTbody.replaceChildren();
@@ -346,11 +479,11 @@ async function init() {
 els.downloadNanoBtn.addEventListener('click', async () => {
   try {
     els.downloadNanoBtn.disabled = true;
-    els.nanoProgressText.textContent = 'Initializing';
+    els.nanoProgressText.textContent = 'Starting';
     await downloadGeminiNano((ratio) => {
-      els.nanoProgressText.textContent = `Downloading: ${Math.round(ratio * 100)}%`;
+      els.nanoProgressText.textContent = `${Math.round(ratio * 100)}%`;
     });
-    els.nanoProgressText.textContent = 'Gemini Nano ready';
+    els.nanoProgressText.textContent = 'Ready';
     await refreshNanoStatus();
   } catch (err) {
     els.nanoProgressText.textContent = err.message;
@@ -360,15 +493,15 @@ els.downloadNanoBtn.addEventListener('click', async () => {
 
 els.testNanoBtn.addEventListener('click', async () => {
   els.testNanoBtn.disabled = true;
-  els.nanoProgressText.textContent = 'Testing inference';
+  els.nanoProgressText.textContent = 'Testing';
   try {
     const res = await sendAction('TEST_NANO');
     if (!res) {
-      els.nanoProgressText.textContent = 'Extension context unavailable';
+      els.nanoProgressText.textContent = 'Unavailable';
     } else if (res.ok) {
-      els.nanoProgressText.textContent = `Verified (${res.latencyMs}ms)`;
+      els.nanoProgressText.textContent = `Ready (${res.latencyMs}ms)`;
     } else {
-      els.nanoProgressText.textContent = res.error || 'Inference failed';
+      els.nanoProgressText.textContent = res.error || 'Failed';
     }
   } catch (err) {
     els.nanoProgressText.textContent = err.message;
@@ -379,7 +512,7 @@ els.testNanoBtn.addEventListener('click', async () => {
 
 els.saveAiSettingsBtn.addEventListener('click', async () => {
   const state = await sendAction('UPDATE_SETTINGS', {
-    preferGeminiNano: els.preferNanoCheckbox.checked,
+    preferGeminiNano: true,
     ollamaEnabled: false,
     strictness: els.strictnessSelect.value,
     defaultMode: els.defaultModeSelect.value === 'pomodoro' ? 'pomodoro' : 'single',
@@ -409,74 +542,13 @@ els.resetStatsBtn.addEventListener('click', async () => {
   const confirmed = window.confirm('Reset all streak counts, badges, and history? This cannot be undone.');
   if (!confirmed) return;
   selectedBadgeId = null;
+  selectedHistoryDateKey = null;
   els.badgeDetailBar.classList.add('hidden');
+  updateHistoryDetail(null);
   const state = await sendAction('RESET_STATS');
   if (state) {
     renderAnalytics(state);
     showSavedToast('History reset');
-  }
-});
-
-els.runTestBtn.addEventListener('click', async () => {
-  const url = els.testerUrlInput.value.trim();
-  if (!url) return;
-
-  const taskLines = els.testerTasksInput.value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((text, idx) => ({ id: `test_${idx}`, text, completed: false }));
-
-  els.runTestBtn.disabled = true;
-  try {
-    const result = await sendAction('TEST_CLASSIFY_URL', {
-      url,
-      title: els.testerTitleInput.value.trim(),
-      tasks: taskLines
-    });
-    if (!result) return;
-
-    els.testerOutput.replaceChildren();
-    const headerRow = document.createElement('div');
-    headerRow.className = 'row-actions';
-
-    const verdictSpan = document.createElement('span');
-    verdictSpan.className = result.verdict === 'block' ? 'tester-verdict-block' : 'tester-verdict-allow';
-    verdictSpan.textContent = `${result.verdict === 'block' ? 'Block' : 'Allow'} (${Math.round(result.confidence * 100)}%)`;
-
-    const metaSpan = document.createElement('span');
-    metaSpan.className = 'muted-text';
-    metaSpan.textContent = `${result.engine} · ${result.category}`;
-
-    headerRow.append(verdictSpan, metaSpan);
-
-    const reasonP = document.createElement('div');
-    reasonP.textContent = result.reason;
-
-    els.testerOutput.append(headerRow, reasonP);
-
-    const diagParts = [];
-    if (result.pageTopic) diagParts.push(`Topic: ${result.pageTopic}`);
-    if (result.matchedTask) diagParts.push(`Task: ${result.matchedTask}`);
-    if (result.relation) diagParts.push(`Relation: ${result.relation}`);
-    if (result.reconciled) diagParts.push('Reconciled');
-    if (diagParts.length > 0) {
-      const diagDiv = document.createElement('div');
-      diagDiv.className = 'muted-text';
-      diagDiv.textContent = diagParts.join(' · ');
-      els.testerOutput.append(diagDiv);
-    }
-
-    if (result.aiError) {
-      const errDiv = document.createElement('div');
-      errDiv.className = 'muted-text';
-      errDiv.textContent = `AI fallback: ${result.aiError}`;
-      els.testerOutput.append(errDiv);
-    }
-
-    els.testerOutput.classList.remove('hidden');
-  } finally {
-    els.runTestBtn.disabled = false;
   }
 });
 
@@ -520,6 +592,49 @@ els.lbRefreshBtn.addEventListener('click', () => {
   refreshLeaderboardBoard();
 });
 
+els.lbCopyKeyBtn.addEventListener('click', async () => {
+  try {
+    els.lbCopyKeyBtn.disabled = true;
+    const res = await sendAction('LEADERBOARD_EXPORT_KEY');
+    if (!res?.key) return;
+    if (globalThis.navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(res.key);
+      showSavedToast('Recovery key copied');
+    } else {
+      setLeaderboardStatus(res.key);
+    }
+  } catch (err) {
+    setLeaderboardStatus(err.message, true);
+  } finally {
+    els.lbCopyKeyBtn.disabled = false;
+  }
+});
+
+els.lbRestoreBtn.addEventListener('click', async () => {
+  const key = els.lbRestoreInput.value.trim();
+  if (!key) {
+    setLeaderboardStatus('Paste a valid recovery key.', true);
+    return;
+  }
+  try {
+    els.lbRestoreBtn.disabled = true;
+    setLeaderboardStatus('Restoring');
+    const result = await sendAction('LEADERBOARD_RESTORE_KEY', {
+      key,
+      window: selectedLbWindow
+    });
+    if (result?.uiState) {
+      els.lbRestoreInput.value = '';
+      renderLeaderboardState(result.uiState.leaderboard, result.board);
+      showSavedToast('Handle restored');
+    }
+  } catch (err) {
+    setLeaderboardStatus(err.message, true);
+  } finally {
+    els.lbRestoreBtn.disabled = false;
+  }
+});
+
 els.lbLeaveBtn.addEventListener('click', async () => {
   const confirmed = window.confirm('Leave the leaderboard and delete your remote handle and focus history?');
   if (!confirmed) return;
@@ -535,6 +650,108 @@ els.lbLeaveBtn.addEventListener('click', async () => {
   } finally {
     els.lbLeaveBtn.disabled = false;
   }
+});
+
+const ANALYTICS_STORAGE_KEYS = new Set([
+  'lockin_streak',
+  'lockin_badges',
+  'lockin_session'
+]);
+
+const LEADERBOARD_STORAGE_KEYS = new Set([
+  'lockin_leaderboard',
+  'lockin_leaderboard_queue',
+  'lockin_streak',
+  'lockin_badges'
+]);
+
+const dirtyFlags = {
+  analytics: false,
+  settings: false,
+  leaderboard: false
+};
+let liveRefreshInFlight = false;
+let liveRefreshQueued = false;
+
+async function flushLiveRefresh() {
+  if (!dirtyFlags.analytics && !dirtyFlags.settings && !dirtyFlags.leaderboard) {
+    return;
+  }
+  if (liveRefreshInFlight) {
+    liveRefreshQueued = true;
+    return;
+  }
+
+  liveRefreshInFlight = true;
+  const doAnalytics = dirtyFlags.analytics;
+  const doSettings = dirtyFlags.settings;
+  const doLeaderboard = dirtyFlags.leaderboard;
+  dirtyFlags.analytics = false;
+  dirtyFlags.settings = false;
+  dirtyFlags.leaderboard = false;
+
+  try {
+    const state = await sendAction('GET_STATE');
+    if (state) {
+      if (doAnalytics) {
+        renderAnalytics(state);
+      }
+      if (doSettings) {
+        renderSettings(state.settings, { preserveFocused: true });
+      }
+      if (doLeaderboard) {
+        renderLeaderboardState(state.leaderboard, null, { silent: true });
+      }
+    }
+  } catch {
+    // Ignore transient background wakeup errors
+  } finally {
+    liveRefreshInFlight = false;
+    if (liveRefreshQueued || dirtyFlags.analytics || dirtyFlags.settings || dirtyFlags.leaderboard) {
+      liveRefreshQueued = false;
+      flushLiveRefresh();
+    }
+  }
+}
+
+function scheduleLiveRefresh(delayMs = 30) {
+  clearTimeout(liveRefreshTimer);
+  liveRefreshTimer = setTimeout(flushLiveRefresh, delayMs);
+}
+
+if (globalThis.chrome?.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    let relevant = false;
+    for (const [key, change] of Object.entries(changes)) {
+      if (ANALYTICS_STORAGE_KEYS.has(key)) {
+        dirtyFlags.analytics = true;
+        relevant = true;
+      }
+      if (key === 'lockin_settings') {
+        dirtyFlags.settings = true;
+        relevant = true;
+      }
+      if (
+        LEADERBOARD_STORAGE_KEYS.has(key) ||
+        (key === 'lockin_session' && change?.oldValue?.status !== change?.newValue?.status)
+      ) {
+        dirtyFlags.leaderboard = true;
+        relevant = true;
+      }
+    }
+    if (relevant) {
+      scheduleLiveRefresh(30);
+    }
+  });
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  dirtyFlags.analytics = true;
+  dirtyFlags.settings = true;
+  dirtyFlags.leaderboard = true;
+  scheduleLiveRefresh(0);
 });
 
 init();

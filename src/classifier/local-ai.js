@@ -1,6 +1,10 @@
 import {
+  FAST_MODEL_RESPONSE_SCHEMA,
+  SESSION_RUBRIC_SCHEMA,
   SMALL_MODEL_RESPONSE_SCHEMA,
+  buildRubricPrompt,
   buildSmallModelPrompt,
+  parseSessionRubric,
   parseSmallModelOutput
 } from './harness.js';
 
@@ -169,8 +173,8 @@ export function parseAiVerdictJson(rawText, strictness = 'balanced') {
   return parseSmallModelOutput(rawText, strictness);
 }
 
-function buildClassificationPrompt(pageContext, tasks, strictness = 'balanced', tier1Signals = null) {
-  return buildSmallModelPrompt(pageContext, tasks, strictness, tier1Signals);
+function buildClassificationPrompt(pageContext, tasks, strictness = 'balanced', tier1Signals = null, options = {}) {
+  return buildSmallModelPrompt(pageContext, tasks, strictness, tier1Signals, options);
 }
 
 function withTimeout(promise, timeoutMs, label) {
@@ -202,6 +206,105 @@ async function createBaseNanoSession(provider, systemPrompt, timeoutMs) {
   }
 }
 
+export async function warmGeminiNanoSession(strictness = 'balanced', options = {}) {
+  const { fast = true, timeoutMs = 10000, env = globalThis } = options;
+  try {
+    const statusInfo = await checkGeminiNanoStatus(env);
+    if (statusInfo.status !== 'available') {
+      return false;
+    }
+
+    const { provider } = getLanguageModelProvider(env);
+    if (!provider || typeof provider.create !== 'function') {
+      return false;
+    }
+
+    const sessionMap = getProviderSessionMap(provider);
+    const sessionKey = `${strictness}::${fast ? 'fast' : 'full'}`;
+    if (sessionMap.has(sessionKey)) {
+      return true;
+    }
+
+    const { systemPrompt } = buildClassificationPrompt({}, [], strictness, null, { fast });
+    const created = await createBaseNanoSession(provider, systemPrompt, timeoutMs);
+    if (created && typeof created.clone === 'function') {
+      sessionMap.set(sessionKey, created);
+      return true;
+    }
+
+    if (created && typeof created.destroy === 'function') {
+      try {
+        created.destroy();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Synthesizes a compact per-session classification rubric from active tasks
+ * using Gemini Nano so any domain/language works without keyword libraries.
+ */
+export async function generateSessionRubric(tasks, options = {}) {
+  const { timeoutMs = 10000, env = globalThis } = options;
+  const active = (Array.isArray(tasks) ? tasks : []).filter(
+    (t) => t && !t.completed && String(t.title || t.text || '').trim()
+  );
+  if (active.length === 0) return null;
+
+  const statusInfo = await checkGeminiNanoStatus(env);
+  if (statusInfo.status !== 'available') return null;
+
+  const { provider } = getLanguageModelProvider(env);
+  if (!provider || typeof provider.create !== 'function') return null;
+
+  const { systemPrompt, userPrompt } = buildRubricPrompt(active);
+  let session = null;
+
+  try {
+    session = await createBaseNanoSession(provider, systemPrompt, timeoutMs);
+    let parsed = null;
+    try {
+      const constrainedRaw = await withTimeout(
+        session.prompt(userPrompt, {
+          responseConstraint: SESSION_RUBRIC_SCHEMA,
+          omitResponseConstraintInput: true
+        }),
+        timeoutMs,
+        'Gemini Nano rubric'
+      );
+      parsed = parseSessionRubric(constrainedRaw);
+    } catch {
+      parsed = null;
+    }
+
+    if (!parsed) {
+      const fallbackRaw = await withTimeout(
+        session.prompt(userPrompt),
+        timeoutMs,
+        'Gemini Nano rubric'
+      );
+      parsed = parseSessionRubric(fallbackRaw);
+    }
+
+    return parsed;
+  } catch {
+    return null;
+  } finally {
+    if (session && typeof session.destroy === 'function') {
+      try {
+        session.destroy();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+}
+
 /**
  * Classifies a webpage using Chrome's built-in on-device Gemini Nano (`LanguageModel`).
  * Only executes if status is already 'available' so background service workers never throw gesture errors.
@@ -211,6 +314,8 @@ export async function classifyWithGeminiNano(pageContext, tasks, options = {}) {
     timeoutMs = 10000,
     strictness = 'balanced',
     tier1Signals = null,
+    fast = false,
+    rubric = null,
     env = globalThis,
     onDiagnostic = null
   } = options;
@@ -233,12 +338,20 @@ export async function classifyWithGeminiNano(pageContext, tasks, options = {}) {
     return null;
   }
 
-  const { systemPrompt, userPrompt } = buildClassificationPrompt(pageContext, tasks, strictness, tier1Signals);
+  const { systemPrompt, userPrompt } = buildClassificationPrompt(
+    pageContext,
+    tasks,
+    strictness,
+    tier1Signals,
+    { fast, rubric }
+  );
+  const responseSchema = fast ? FAST_MODEL_RESPONSE_SCHEMA : SMALL_MODEL_RESPONSE_SCHEMA;
+  const sessionKey = `${strictness}::${fast ? 'fast' : 'full'}`;
   const sessionMap = getProviderSessionMap(provider);
   let requestSession = null;
 
   try {
-    let baseSession = sessionMap.get(strictness) || null;
+    let baseSession = sessionMap.get(sessionKey) || null;
     if (baseSession && typeof baseSession.clone === 'function') {
       try {
         requestSession = await withTimeout(
@@ -247,7 +360,7 @@ export async function classifyWithGeminiNano(pageContext, tasks, options = {}) {
           'Gemini Nano session clone'
         );
       } catch {
-        sessionMap.delete(strictness);
+        sessionMap.delete(sessionKey);
         if (typeof baseSession.destroy === 'function') {
           try {
             baseSession.destroy();
@@ -262,7 +375,7 @@ export async function classifyWithGeminiNano(pageContext, tasks, options = {}) {
     if (!requestSession) {
       const created = await createBaseNanoSession(provider, systemPrompt, timeoutMs);
       if (created && typeof created.clone === 'function') {
-        sessionMap.set(strictness, created);
+        sessionMap.set(sessionKey, created);
         try {
           requestSession = await withTimeout(
             created.clone(),
@@ -270,7 +383,7 @@ export async function classifyWithGeminiNano(pageContext, tasks, options = {}) {
             'Gemini Nano session clone'
           );
         } catch (cloneErr) {
-          sessionMap.delete(strictness);
+          sessionMap.delete(sessionKey);
           requestSession = created;
           if (!requestSession) throw cloneErr;
         }
@@ -283,13 +396,13 @@ export async function classifyWithGeminiNano(pageContext, tasks, options = {}) {
     try {
       const constrainedRaw = await withTimeout(
         requestSession.prompt(userPrompt, {
-          responseConstraint: SMALL_MODEL_RESPONSE_SCHEMA,
+          responseConstraint: responseSchema,
           omitResponseConstraintInput: true
         }),
         timeoutMs,
         'Gemini Nano inference'
       );
-      parsed = parseSmallModelOutput(constrainedRaw, strictness);
+      parsed = parseSmallModelOutput(constrainedRaw, strictness, pageContext);
     } catch {
       parsed = null;
     }
@@ -300,7 +413,7 @@ export async function classifyWithGeminiNano(pageContext, tasks, options = {}) {
         timeoutMs,
         'Gemini Nano inference'
       );
-      parsed = parseSmallModelOutput(fallbackRaw, strictness);
+      parsed = parseSmallModelOutput(fallbackRaw, strictness, pageContext);
     }
 
     if (!parsed) {

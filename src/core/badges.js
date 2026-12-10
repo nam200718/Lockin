@@ -5,12 +5,12 @@ import { addDaysToKey } from './streak.js';
  * Pure module with zero Chrome API dependencies.
  */
 export const BADGE_CATALOG = Object.freeze([
-  Object.freeze({ id: 'day-1', milestoneDays: 1, label: '1-day', tier: 'copper' }),
-  Object.freeze({ id: 'day-3', milestoneDays: 3, label: '3-day', tier: 'brass' }),
-  Object.freeze({ id: 'day-7', milestoneDays: 7, label: '7-day', tier: 'pine' }),
-  Object.freeze({ id: 'day-14', milestoneDays: 14, label: '14-day', tier: 'steel' }),
-  Object.freeze({ id: 'day-30', milestoneDays: 30, label: '30-day', tier: 'gold' }),
-  Object.freeze({ id: 'day-100', milestoneDays: 100, label: '100-day', tier: 'obsidian' })
+  Object.freeze({ id: 'day-1', milestoneDays: 1, label: 'Spark', tier: 'copper' }),
+  Object.freeze({ id: 'day-3', milestoneDays: 3, label: 'Stride', tier: 'brass' }),
+  Object.freeze({ id: 'day-7', milestoneDays: 7, label: 'Compass', tier: 'pine' }),
+  Object.freeze({ id: 'day-14', milestoneDays: 14, label: 'Bastion', tier: 'steel' }),
+  Object.freeze({ id: 'day-30', milestoneDays: 30, label: 'Prism', tier: 'gold' }),
+  Object.freeze({ id: 'day-100', milestoneDays: 100, label: 'Crown', tier: 'obsidian' })
 ]);
 
 export function createInitialBadgesState() {
@@ -70,6 +70,7 @@ export function awardBadgesForStreak(streakState, existingBadges = {}, now = Dat
     } else if (existing.lastRunStartDate !== runStart) {
       const record = {
         ...existing,
+        label: badge.label,
         lastEarnedDate: streakState.lastCompletedDate,
         lastRunStartDate: runStart,
         timesEarned: (existing.timesEarned || 1) + 1

@@ -8,7 +8,7 @@ body {
 
 .blocked-container {
   width: 100%;
-  max-width: 580px;
+  max-width: 460px;
 }
 
 .blocked-sheet {
@@ -37,8 +37,10 @@ body {
 }
 
 .brand-icon {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border: 1px solid var(--border-hairline);
   border-radius: 0;
 }
 
@@ -81,70 +83,6 @@ body {
   font-size: var(--text-body);
   color: var(--text-secondary);
   max-width: 60ch;
-}
-
-.meta-list {
-  margin: 0;
-  border-top: 1px solid var(--border-hairline);
-  border-bottom: 1px solid var(--border-hairline);
-}
-
-.meta-row {
-  display: grid;
-  grid-template-columns: 96px 1fr;
-  gap: 12px;
-  padding: 9px 0;
-  border-bottom: 1px solid var(--border-hairline);
-  align-items: baseline;
-}
-
-.meta-row:last-child {
-  border-bottom: none;
-}
-
-.meta-row dt {
-  margin: 0;
-  font-family: var(--font-primary);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.meta-row dd {
-  margin: 0;
-  font-family: var(--font-primary);
-  font-size: var(--text-body);
-  color: var(--text-primary);
-  word-break: break-word;
-}
-
-.url-val {
-  color: var(--text-secondary);
-}
-
-.tasks-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.tasks-section h2 {
-  margin: 0;
-  font-family: var(--font-primary);
-  font-size: var(--text-heading);
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-
-.tasks-list {
-  margin: 0;
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-family: var(--font-primary);
-  font-size: var(--text-body);
-  color: var(--text-primary);
 }
 
 .break-unblocked-banner {

@@ -203,8 +203,8 @@ function renderBadgeRibbon(badges = []) {
     btn.type = 'button';
     btn.className = `popup-badge-cell${badge.unlocked ? ' unlocked' : ''}`;
     btn.title = badge.unlocked
-      ? `${badge.label} badge (${badge.firstUnlockedDate})`
-      : `${badge.label} badge (${badge.remainingDays}d left)`;
+      ? `${badge.label} (${badge.milestoneDays}d · ${badge.firstUnlockedDate})`
+      : `${badge.label} (${badge.milestoneDays}d · ${badge.remainingDays}d left)`;
 
     const svg = createBadgeSvg(badge, { size: 24 });
     const lbl = document.createElement('span');
@@ -433,6 +433,10 @@ function render() {
   }
 }
 
+let liveRefreshTimer = null;
+let liveRefreshInFlight = false;
+let liveRefreshQueued = false;
+
 async function refreshState() {
   try {
     currentState = await sendAction('GET_STATE');
@@ -440,6 +444,45 @@ async function refreshState() {
   } catch (err) {
     showError(err.message);
   }
+}
+
+async function flushLiveRefresh() {
+  if (liveRefreshInFlight) {
+    liveRefreshQueued = true;
+    return;
+  }
+  liveRefreshInFlight = true;
+  try {
+    await refreshState();
+  } finally {
+    liveRefreshInFlight = false;
+    if (liveRefreshQueued) {
+      liveRefreshQueued = false;
+      flushLiveRefresh();
+    }
+  }
+}
+
+function scheduleLiveRefresh() {
+  clearTimeout(liveRefreshTimer);
+  liveRefreshTimer = setTimeout(flushLiveRefresh, 30);
+}
+
+const POPUP_LIVE_STORAGE_KEYS = new Set([
+  'lockin_session',
+  'lockin_tasks',
+  'lockin_streak',
+  'lockin_badges',
+  'lockin_settings',
+  'lockin_recent_decisions'
+]);
+
+if (globalThis.chrome?.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    if (!Object.keys(changes).some((k) => POPUP_LIVE_STORAGE_KEYS.has(k))) return;
+    scheduleLiveRefresh();
+  });
 }
 
 // --- Event Handlers ---

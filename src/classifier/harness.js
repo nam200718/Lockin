@@ -1,43 +1,3 @@
-export const TASK_ABBREVIATIONS = Object.freeze({
-  algo: 'algorithm algorithms',
-  api: 'application programming interface endpoint',
-  auth: 'authentication authorization oauth login session',
-  be: 'backend server api database',
-  bio: 'biology',
-  bug: 'debug issue defect fix',
-  calc: 'calculus mathematics derivatives integrals',
-  cd: 'continuous deployment delivery',
-  chem: 'chemistry',
-  ci: 'continuous integration pipeline build',
-  css: 'stylesheet styling layout frontend',
-  db: 'database sql postgres schema query',
-  devops: 'deployment infrastructure docker kubernetes ci',
-  docs: 'documentation guide reference manual',
-  econ: 'economics finance macroeconomics microeconomics',
-  exam: 'study test preparation practice',
-  fe: 'frontend ui react browser client',
-  fix: 'debug patch repair issue',
-  hw: 'hardware assignment homework',
-  hwk: 'homework assignment study',
-  infra: 'infrastructure deployment cloud server terraform',
-  js: 'javascript typescript ecmascript',
-  k8s: 'kubernetes container cluster pods',
-  ml: 'machine learning model training neural dataset',
-  net: 'networking http tcp dns',
-  os: 'operating system kernel linux process',
-  perf: 'performance profiling latency optimization benchmark',
-  pr: 'pull request code review git',
-  prep: 'study preparation review practice',
-  qa: 'testing quality assurance test',
-  repo: 'repository git codebase',
-  sec: 'security vulnerability encryption auth',
-  sql: 'database postgres query table index',
-  stats: 'statistics probability regression distribution',
-  ts: 'typescript javascript types',
-  ui: 'interface layout design component frontend',
-  ux: 'usability user experience design'
-});
-
 export const VALID_RELATIONS = Object.freeze([
   'directly_supports',
   'reference_or_tool',
@@ -80,6 +40,50 @@ export const SMALL_MODEL_RESPONSE_SCHEMA = Object.freeze({
   additionalProperties: false
 });
 
+export const SESSION_RUBRIC_SCHEMA = Object.freeze({
+  type: 'object',
+  properties: {
+    needed_topics: {
+      type: 'array',
+      items: { type: 'string' }
+    },
+    allowed_tools: {
+      type: 'array',
+      items: { type: 'string' }
+    },
+    off_task_distractions: {
+      type: 'array',
+      items: { type: 'string' }
+    }
+  },
+  required: ['needed_topics', 'allowed_tools', 'off_task_distractions'],
+  additionalProperties: false
+});
+
+export const FAST_MODEL_RESPONSE_SCHEMA = Object.freeze({
+  type: 'object',
+  properties: {
+    matches_task: {
+      type: 'boolean'
+    },
+    relation: {
+      type: 'string',
+      enum: VALID_RELATIONS
+    },
+    verdict: {
+      type: 'string',
+      enum: ['allow', 'block']
+    },
+    confidence: {
+      type: 'number',
+      minimum: 0,
+      maximum: 1
+    }
+  },
+  required: ['matches_task', 'relation', 'verdict', 'confidence'],
+  additionalProperties: false
+});
+
 function cleanSnippetText(text, maxLen = 320) {
   if (!text) return '';
   return String(text)
@@ -90,30 +94,7 @@ function cleanSnippetText(text, maxLen = 320) {
 }
 
 /**
- * Expands terse user task abbreviations into clearer domain keywords.
- */
-export function expandTaskText(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return '';
-  const tokens = raw.toLowerCase().split(/[^a-z0-9_+#.-]+/).filter(Boolean);
-  const expansions = [];
-  const seen = new Set(tokens);
-  for (const token of tokens) {
-    const expanded = TASK_ABBREVIATIONS[token];
-    if (expanded) {
-      for (const word of expanded.split(/\s+/)) {
-        if (word && !seen.has(word)) {
-          seen.add(word);
-          expansions.push(word);
-        }
-      }
-    }
-  }
-  return expansions.length > 0 ? `${raw} [${expansions.join(', ')}]` : raw;
-}
-
-/**
- * Builds a concise task brief with abbreviation expansion for small models.
+ * Builds a concise task brief from active tasks without static dictionaries.
  */
 export function buildTaskBrief(tasks) {
   const active = (Array.isArray(tasks) ? tasks : [])
@@ -125,8 +106,75 @@ export function buildTaskBrief(tasks) {
   }
 
   return active
-    .map((t, idx) => `${idx + 1}. ${expandTaskText(t.title || t.text)}`)
+    .map((t, idx) => `${idx + 1}. ${cleanSnippetText(t.title || t.text, 140)}`)
     .join('\n');
+}
+
+function sanitizeRubricList(items) {
+  if (!Array.isArray(items)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of items) {
+    const cleaned = cleanSnippetText(item, 48);
+    const key = cleaned.toLowerCase();
+    if (cleaned && !seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
+      if (out.length >= 6) break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Builds the prompt to synthesize a per-session dynamic rubric for arbitrary tasks.
+ */
+export function buildRubricPrompt(tasks) {
+  const systemPrompt = [
+    'You summarize active focus-session tasks into a compact classification rubric for any field or language.',
+    'Given ACTIVE USER TASKS, return 3 short lists (3-5 concise phrases each) in exact JSON:',
+    '{"needed_topics":["..."],"allowed_tools":["..."],"off_task_distractions":["..."]}',
+    '- needed_topics: subjects, concepts, or deliverables required for these tasks.',
+    '- allowed_tools: types of apps, portals, documentation, or references that support them.',
+    '- off_task_distractions: entertainment, feeds, or unrelated subjects to block.',
+    'Output raw JSON only.'
+  ].join('\n');
+
+  const userPrompt = [
+    'ACTIVE USER TASKS:',
+    buildTaskBrief(tasks),
+    '',
+    'Return rubric JSON now.'
+  ].join('\n');
+
+  return { systemPrompt, userPrompt };
+}
+
+/**
+ * Parses and sanitizes a dynamic session rubric returned by an on-device model.
+ */
+export function parseSessionRubric(rawText) {
+  if (!rawText || typeof rawText !== 'string') return null;
+  const cleaned = stripThinkAndFences(rawText);
+  const candidates = [cleaned, extractFirstJsonObject(cleaned)].filter(Boolean);
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (!parsed || typeof parsed !== 'object') continue;
+      const needed_topics = sanitizeRubricList(parsed.needed_topics);
+      const allowed_tools = sanitizeRubricList(parsed.allowed_tools);
+      const off_task_distractions = sanitizeRubricList(parsed.off_task_distractions);
+      if (needed_topics.length === 0 && allowed_tools.length === 0 && off_task_distractions.length === 0) {
+        continue;
+      }
+      return { needed_topics, allowed_tools, off_task_distractions };
+    } catch {
+      // Try extracted JSON candidate
+    }
+  }
+
+  return null;
 }
 
 const SEARCH_PARAM_KEYS = ['search_query', 'q', 'query', 's', 'k', 'term', 'keyword'];
@@ -197,20 +245,27 @@ function extractUrlIntent(urlString) {
 /**
  * Builds a structured, low-noise webpage brief optimized for ~0.8B models.
  */
-export function buildPageBrief(pageContext, tier1Signals = null) {
+export function buildPageBrief(pageContext, tier1Signals = null, options = {}) {
   const ctx = pageContext || {};
-  const headings = Array.isArray(ctx.headings) ? ctx.headings.filter(Boolean).slice(0, 4) : [];
+  const fast = Boolean(options?.fast);
+  const headings = Array.isArray(ctx.headings)
+    ? ctx.headings.filter(Boolean).slice(0, fast ? 2 : 4)
+    : [];
+  const schemaTypes = Array.isArray(ctx.schemaTypes) ? ctx.schemaTypes.filter(Boolean).slice(0, 4) : [];
+  const domCues = Array.isArray(ctx.domCues) ? ctx.domCues.filter(Boolean).slice(0, 4) : [];
   const lines = [
     `Hostname: ${ctx.hostname || 'unknown'}`,
     `URL Intent: ${extractUrlIntent(ctx.url)}`,
-    `Title: ${cleanSnippetText(ctx.ogTitle || ctx.title || '(none)', 140)}`,
+    `Title: ${cleanSnippetText(ctx.ogTitle || ctx.title || '(none)', fast ? 110 : 140)}`,
     ctx.siteName ? `Site: ${cleanSnippetText(ctx.siteName, 60)}` : null,
     ctx.ogType ? `Type: ${cleanSnippetText(ctx.ogType, 40)}` : null,
-    ctx.author ? `Author: ${cleanSnippetText(ctx.author, 60)}` : null,
-    ctx.keywords ? `Keywords: ${cleanSnippetText(ctx.keywords, 120)}` : null,
-    ctx.description ? `Description: ${cleanSnippetText(ctx.description, 200)}` : null,
-    headings.length > 0 ? `Headings: ${cleanSnippetText(headings.join(' | '), 180)}` : null,
-    ctx.snippet ? `Content: ${cleanSnippetText(ctx.snippet, 300)}` : null
+    schemaTypes.length > 0 ? `Schema: ${cleanSnippetText(schemaTypes.join(', '), 120)}` : null,
+    domCues.length > 0 ? `Page Structure: ${cleanSnippetText(domCues.join(', '), 80)}` : null,
+    !fast && ctx.author ? `Author: ${cleanSnippetText(ctx.author, 60)}` : null,
+    !fast && ctx.keywords ? `Keywords: ${cleanSnippetText(ctx.keywords, 120)}` : null,
+    ctx.description ? `Description: ${cleanSnippetText(ctx.description, fast ? 140 : 200)}` : null,
+    headings.length > 0 ? `Headings: ${cleanSnippetText(headings.join(' | '), fast ? 120 : 180)}` : null,
+    ctx.snippet ? `Content: ${cleanSnippetText(ctx.snippet, fast ? 150 : 300)}` : null
   ].filter(Boolean);
 
   if (tier1Signals && typeof tier1Signals === 'object') {
@@ -243,44 +298,60 @@ export function buildPageBrief(pageContext, tier1Signals = null) {
  * Builds the small-model classification prompt with reasoning-first instructions
  * and compact contrast anchors.
  */
-export function buildSmallModelPrompt(pageContext, tasks, strictness = 'balanced', tier1Signals = null) {
+export function buildSmallModelPrompt(
+  pageContext,
+  tasks,
+  strictness = 'balanced',
+  tier1Signals = null,
+  options = {}
+) {
+  const fast = Boolean(options?.fast);
+  const rubric = options?.rubric || null;
   const strictGuide =
     strictness === 'strict'
-      ? 'STRICT: allow ONLY if relation is directly_supports or an indispensable work tool for an active task; block unrelated_topic and neutral_utility.'
+      ? 'STRICT: allow only directly_supports or an essential reference_or_tool; block unrelated_topic, neutral_utility, and entertainment_or_feed.'
       : strictness === 'relaxed'
-        ? 'RELAXED: allow directly_supports, reference_or_tool, neutral_utility, and mild tangents; block entertainment_or_feed and clickbait.'
-        : 'BALANCED: allow directly_supports, reference_or_tool, and neutral_utility; block entertainment_or_feed and unrelated_topic distractions.';
+        ? 'RELAXED: allow directly_supports, reference_or_tool, neutral_utility, and mild tangents; block entertainment_or_feed.'
+        : 'BALANCED: allow directly_supports, reference_or_tool, and neutral_utility; block entertainment_or_feed and clearly unrelated_topic.';
+
+  const schemaInstruction = fast
+    ? 'Respond in compact JSON: {"matches_task":true|false,"relation":"directly_supports|reference_or_tool|neutral_utility|unrelated_topic|entertainment_or_feed","verdict":"allow|block","confidence":0.0}'
+    : 'Respond in JSON: {"page_topic":"...","matched_task":"task or none","relation":"directly_supports|reference_or_tool|neutral_utility|unrelated_topic|entertainment_or_feed","verdict":"allow|block","confidence":0.0,"reason":"..."}';
 
   const systemPrompt = [
-    'You are Lockin, a task-adaptive webpage relevance classifier for focus sessions.',
-    'Task-First Adaptive rule: Judge every webpage strictly relative to ACTIVE USER TASKS.',
-    'A normally leisure, gaming, comics, social, or shopping site MUST be directly_supports -> allow when an active task explicitly involves researching, studying, analyzing, building for, or working on that topic or site.',
-    'Any page unrelated to the active tasks (off-topic hobbies, comics, games, stores, news, or unrelated articles) MUST be unrelated_topic or entertainment_or_feed -> block in balanced/strict modes.',
+    'You are Lockin, a task-adaptive focus classifier. Judge every page strictly against ACTIVE USER TASKS (and SESSION RUBRIC if provided).',
     strictGuide,
-    'Use reasoning-first fields in exact JSON:',
-    '{"page_topic":"...","matched_task":"task or none","relation":"directly_supports|reference_or_tool|neutral_utility|unrelated_topic|entertainment_or_feed","verdict":"allow|block","confidence":0.0,"reason":"..."}',
-    'Relation mapping:',
-    '- directly_supports -> allow (directly teaches, documents, hosts code, or runs work for an active task)',
-    '- reference_or_tool -> allow (technical docs, repo, paper, calculator, IDE, or dictionary used for work)',
-    '- neutral_utility -> allow in balanced/relaxed; block in strict (harmless utility like settings/search)',
-    '- unrelated_topic -> block in strict/balanced (topically off-task article, hobby news, or off-topic leisure/media/shopping)',
-    '- entertainment_or_feed -> block (shorts, memes, pranks, drama, gaming stream, fiction, comics/manga, streaming media, clickbait, social feed)',
-    'Contrast rule: A coding/tech prank, gaming mod, or viral stream on a programming task is entertainment_or_feed -> block, NOT directly_supports.',
-    'Unrecognized domain rule: Leisure, fiction, comics, entertainment, streaming, or gaming publishers unrelated to active tasks are entertainment_or_feed or unrelated_topic -> block, NEVER neutral_utility.',
-    'Output raw JSON only. No markdown fences. No <think> tags.'
+    schemaInstruction,
+    'Relations: directly_supports (teaches/runs task -> allow) | reference_or_tool (portal/LMS/docs/editor/utility supporting work -> allow) | neutral_utility (harmless utility -> allow unless strict) | unrelated_topic (clearly off-task subject -> block) | entertainment_or_feed (shorts, memes, feeds, streams, leisure media -> block).',
+    'Task-First Adaptive rule: Even leisure/social/gaming sites are directly_supports -> allow if the task explicitly involves studying or working on them.',
+    'Benefit-of-the-doubt rule: Unclear school/work dashboards/portals with no entertainment signals are reference_or_tool -> allow.',
+    'Contrast rule: Tech pranks, memes, or gaming streams unrelated to the task are entertainment_or_feed -> block.',
+    'Output raw JSON only.'
   ].join('\n');
 
-  const userPrompt = [
+  const rubricLines = [];
+  if (rubric && typeof rubric === 'object') {
+    if (Array.isArray(rubric.needed_topics) && rubric.needed_topics.length > 0) {
+      rubricLines.push(`Topics: ${rubric.needed_topics.join(', ')}`);
+    }
+    if (Array.isArray(rubric.allowed_tools) && rubric.allowed_tools.length > 0) {
+      rubricLines.push(`Allowed tools: ${rubric.allowed_tools.join(', ')}`);
+    }
+    if (Array.isArray(rubric.off_task_distractions) && rubric.off_task_distractions.length > 0) {
+      rubricLines.push(`Off-task: ${rubric.off_task_distractions.join(', ')}`);
+    }
+  }
+
+  const userParts = [
     'ACTIVE USER TASKS:',
-    buildTaskBrief(tasks),
-    '',
-    'WEBPAGE SIGNALS:',
-    buildPageBrief(pageContext, tier1Signals),
-    '',
-    'Return JSON now.'
-  ].join('\n');
+    buildTaskBrief(tasks)
+  ];
+  if (rubricLines.length > 0) {
+    userParts.push('', 'SESSION RUBRIC:', ...rubricLines);
+  }
+  userParts.push('', 'WEBPAGE SIGNALS:', buildPageBrief(pageContext, tier1Signals, options), '', 'Return JSON now.');
 
-  return { systemPrompt, userPrompt };
+  return { systemPrompt, userPrompt: userParts.join('\n') };
 }
 
 function stripThinkAndFences(rawText) {
@@ -349,10 +420,35 @@ function categoryFromRelation(relation, verdict, fallbackCategory) {
   return verdict === 'block' ? 'distraction' : 'work';
 }
 
+function synthesizeReasonFromRelation(relation, verdict, pageTopic, pageContext) {
+  const host = String(pageContext?.hostname || '').trim() || 'this site';
+  if (relation === 'entertainment_or_feed') {
+    return `Blocked entertainment/feed content on ${host}.`;
+  }
+  if (relation === 'unrelated_topic') {
+    return verdict === 'block'
+      ? `Off-task content on ${host} relative to your active tasks.`
+      : `Topically unrelated content on ${host}.`;
+  }
+  if (relation === 'directly_supports') {
+    return `Content on ${host} supports your active task.`;
+  }
+  if (relation === 'reference_or_tool') {
+    return `Reference or tool content on ${host}.`;
+  }
+  if (relation === 'neutral_utility') {
+    return `Neutral utility page on ${host}.`;
+  }
+  if (pageTopic) {
+    return `${pageTopic} (${verdict}).`;
+  }
+  return 'Classified by on-device model.';
+}
+
 /**
  * Parses either structured small-model output or legacy minimal JSON verdicts.
  */
-export function parseSmallModelOutput(rawText, strictness = 'balanced') {
+export function parseSmallModelOutput(rawText, strictness = 'balanced', pageContext = null) {
   if (!rawText || typeof rawText !== 'string') return null;
 
   const cleaned = stripThinkAndFences(rawText);
@@ -378,6 +474,7 @@ export function parseSmallModelOutput(rawText, strictness = 'balanced') {
         : 0.78;
       const pageTopic = typeof parsed.page_topic === 'string' ? cleanSnippetText(parsed.page_topic, 100) : null;
       const matchedTask = typeof parsed.matched_task === 'string' ? cleanSnippetText(parsed.matched_task, 100) : null;
+      const matchesTask = typeof parsed.matches_task === 'boolean' ? parsed.matches_task : null;
 
       return {
         verdict,
@@ -385,11 +482,10 @@ export function parseSmallModelOutput(rawText, strictness = 'balanced') {
         category: categoryFromRelation(relation, verdict, parsed.category),
         reason: typeof parsed.reason === 'string' && parsed.reason.trim()
           ? cleanSnippetText(parsed.reason, 180)
-          : pageTopic
-            ? `${pageTopic} (${relation || verdict}).`
-            : 'Classified by on-device model.',
+          : synthesizeReasonFromRelation(relation, verdict, pageTopic, pageContext),
         pageTopic,
         matchedTask,
+        matchesTask,
         relation
       };
     } catch {
@@ -414,63 +510,78 @@ export function reconcileDecision(aiDecision, pageContext, tasks, strictness = '
   };
 
   const relation = out.relation;
-  if (!relation) {
-    return out;
+  if (relation) {
+    // Repair 1: entertainment_or_feed must never allow during a focus session
+    if (relation === 'entertainment_or_feed' && out.verdict === 'allow') {
+      out.verdict = 'block';
+      out.category = 'distraction';
+      out.confidence = Math.max(0.75, out.confidence);
+      out.reason = `Blocked entertainment/feed content (${out.pageTopic || pageContext?.hostname || 'page'}).`;
+      out.reconciled = true;
+      return out;
+    }
+
+    // Repair 2: strict and balanced modes block unrelated topics
+    if ((strictness === 'strict' || strictness === 'balanced') && relation === 'unrelated_topic' && out.verdict === 'allow') {
+      out.verdict = 'block';
+      out.category = 'off-topic';
+      out.confidence = Math.max(0.72, out.confidence);
+      out.reason = `Blocked off-topic page under ${strictness} mode (${out.pageTopic || pageContext?.hostname || 'page'}).`;
+      out.reconciled = true;
+      return out;
+    }
+
+    // Repair 3: directly_supports shouldn't self-contradict as block unless heuristic distraction path or matched_task="none" contradiction
+    const hasDistractionPathWithNoOverlap = Boolean(
+      tier1Signals?.hasDistractionPath &&
+      (!Array.isArray(tier1Signals?.matchedTaskTokens) || tier1Signals.matchedTaskTokens.length === 0)
+    );
+    const hasActiveTasks =
+      Array.isArray(tasks) &&
+      tasks.some((t) => t && !t.completed && String(t.title || t.text || '').trim());
+    const contradictsNoMatchedTask = Boolean(
+      hasActiveTasks &&
+      (!out.matchedTask || out.matchedTask.trim().toLowerCase() === 'none') &&
+      (!tier1Signals || (tier1Signals.taskRelevance === 0 && !tier1Signals.taskExplicitlyMentionsSite))
+    );
+    if (
+      relation === 'directly_supports' &&
+      out.verdict === 'block' &&
+      !hasDistractionPathWithNoOverlap &&
+      !contradictsNoMatchedTask
+    ) {
+      out.verdict = 'allow';
+      out.category = 'work-task';
+      out.reason = `Allowed content directly supporting task (${out.matchedTask || out.pageTopic || 'active task'}).`;
+      out.reconciled = true;
+      return out;
+    }
+
+    // Repair 4: relaxed mode allows harmless neutral utility pages
+    if (strictness === 'relaxed' && relation === 'neutral_utility' && out.verdict === 'block') {
+      out.verdict = 'allow';
+      out.category = 'neutral';
+      out.reason = `Allowed neutral utility page under relaxed mode.`;
+      out.reconciled = true;
+      return out;
+    }
   }
 
-  // Repair 1: entertainment_or_feed must never allow during a focus session
-  if (relation === 'entertainment_or_feed' && out.verdict === 'allow') {
-    out.verdict = 'block';
-    out.category = 'distraction';
-    out.confidence = Math.max(0.75, out.confidence);
-    out.reason = `Blocked entertainment/feed content (${out.pageTopic || pageContext?.hostname || 'page'}).`;
-    out.reconciled = true;
-    return out;
-  }
-
-  // Repair 2: strict and balanced modes block unrelated topics
-  if ((strictness === 'strict' || strictness === 'balanced') && relation === 'unrelated_topic' && out.verdict === 'allow') {
-    out.verdict = 'block';
-    out.category = 'off-topic';
-    out.confidence = Math.max(0.72, out.confidence);
-    out.reason = `Blocked off-topic page under ${strictness} mode (${out.pageTopic || pageContext?.hostname || 'page'}).`;
-    out.reconciled = true;
-    return out;
-  }
-
-  // Repair 3: directly_supports shouldn't self-contradict as block unless heuristic distraction path or matched_task="none" contradiction
-  const hasDistractionPathWithNoOverlap = Boolean(
-    tier1Signals?.hasDistractionPath &&
-    (!Array.isArray(tier1Signals?.matchedTaskTokens) || tier1Signals.matchedTaskTokens.length === 0)
-  );
-  const hasActiveTasks =
-    Array.isArray(tasks) &&
-    tasks.some((t) => t && !t.completed && String(t.title || t.text || '').trim());
-  const contradictsNoMatchedTask = Boolean(
-    hasActiveTasks &&
-    (!out.matchedTask || out.matchedTask.trim().toLowerCase() === 'none') &&
-    (!tier1Signals || (tier1Signals.taskRelevance === 0 && !tier1Signals.taskExplicitlyMentionsSite))
-  );
+  // Repair 5: Unknown-domain block confidence floor to prevent false positives on uncertain pages
   if (
-    relation === 'directly_supports' &&
     out.verdict === 'block' &&
-    !hasDistractionPathWithNoOverlap &&
-    !contradictsNoMatchedTask
+    tier1Signals?.domainPrior === 'unknown' &&
+    out.relation !== 'entertainment_or_feed' &&
+    (tier1Signals?.distractionSignal || 0) < 0.22
   ) {
-    out.verdict = 'allow';
-    out.category = 'work-task';
-    out.reason = `Allowed content directly supporting task (${out.matchedTask || out.pageTopic || 'active task'}).`;
-    out.reconciled = true;
-    return out;
-  }
-
-  // Repair 4: relaxed mode allows harmless neutral utility pages
-  if (strictness === 'relaxed' && relation === 'neutral_utility' && out.verdict === 'block') {
-    out.verdict = 'allow';
-    out.category = 'neutral';
-    out.reason = `Allowed neutral utility page under relaxed mode.`;
-    out.reconciled = true;
-    return out;
+    const minBlockConf = strictness === 'strict' ? 0.65 : 0.75;
+    if (out.confidence < minBlockConf) {
+      out.verdict = 'allow';
+      out.category = 'uncertain-allow';
+      out.reason = `Allowed uncertain page on ${pageContext?.hostname || 'this site'} to avoid false positive.`;
+      out.reconciled = true;
+      return out;
+    }
   }
 
   return out;
