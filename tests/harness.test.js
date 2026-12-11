@@ -20,7 +20,7 @@ import {
 } from '../src/classifier/harness.js';
 import { classifyWithOpenRouterDecider } from '../src/classifier/openrouter-decider.js';
 import { getDomainPrior } from '../src/classifier/domain-rules.js';
-import { classifyLocally } from '../src/classifier/local-scorer.js';
+import { classifyLocally, tokenize } from '../src/classifier/local-scorer.js';
 import {
   checkOllamaStatus,
   classifyWithGeminiNano,
@@ -69,8 +69,9 @@ test('buildPageBrief distills URL intent, metadata, and Tier 1 signals', () => {
   assert.match(brief, /URL Intent: search:postgres btree index/);
   assert.match(brief, /Site: YouTube/);
   assert.match(brief, /Keywords: postgres, index, sql/);
-  assert.match(brief, /Heuristic Signals: .*mixedSignals=true/);
-  assert.match(brief, /matchedTokens=postgres,index/);
+  assert.match(brief, /Heuristic Signals: prior=dual-use \| distraction=0\.22 \| mixedSignals=true/);
+  assert.doesNotMatch(brief, /taskOverlap=/);
+  assert.doesNotMatch(brief, /matchedTokens=/);
 });
 
 test('buildPageBrief distills generic path types and strips opaque IDs without hostnames', () => {
@@ -584,7 +585,7 @@ test('classifyWithOllama surfaces HTTP 403/404 without retrying legacy mode and 
   assert.equal(resEmptyRetry.verdict, 'block');
 });
 
-test('buildPageBrief omits distraction=0.00 and outputs taskOverlap=none when signals are zero', () => {
+test('buildPageBrief omits distraction=0.00 and keyword-overlap signals', () => {
   const brief = buildPageBrief(
     {
       url: 'https://kodansha.us/',
@@ -600,8 +601,10 @@ test('buildPageBrief omits distraction=0.00 and outputs taskOverlap=none when si
     }
   );
 
-  assert.match(brief, /taskOverlap=none/);
+  assert.match(brief, /Heuristic Signals: prior=unknown/);
   assert.doesNotMatch(brief, /distraction=0\.00/);
+  assert.doesNotMatch(brief, /taskOverlap=/);
+  assert.doesNotMatch(brief, /matchedTokens=/);
 });
 
 test('reconcileDecision blocks unrelated_topic paired with allow in balanced mode', () => {
@@ -1817,4 +1820,41 @@ test('OpenRouter Decider routes through Supabase proxy when useProxy=true and no
   assert.equal(seen.length, 2);
   assert.equal(seen[1].url, 'https://openrouter.ai/api/alpha/decisions');
   assert.equal(seen[1].headers.Authorization, 'Bearer sk-or-direct-test');
+});
+
+test('tokenize preserves Unicode and Vietnamese diacritics without English stemming', () => {
+  const tokens = tokenize('Ôn thi giải tích và TypeScript types');
+  assert.ok(tokens.includes('ôn'));
+  assert.ok(tokens.includes('thi'));
+  assert.ok(tokens.includes('giải'));
+  assert.ok(tokens.includes('tích'));
+  assert.ok(tokens.includes('và'));
+  assert.ok(tokens.includes('type'));
+  assert.ok(tokens.includes('script'));
+});
+
+test('high keyword overlap on dual-use and unknown pages still escalates to Tier 2 AI', () => {
+  const ytBait = classifyLocally(
+    {
+      url: 'https://www.youtube.com/watch?v=bait1',
+      hostname: 'youtube.com',
+      title: 'Python programming memes compilation'
+    },
+    [{ text: 'Study Python programming', completed: false }]
+  );
+  assert.equal(ytBait.verdict, 'allow');
+  assert.ok(ytBait.signals.taskRelevance >= 0.60);
+  assert.equal(ytBait.needsAI, true);
+
+  const unknownOverlap = classifyLocally(
+    {
+      url: 'https://random-blog.example/python-programming',
+      hostname: 'random-blog.example',
+      title: 'Python programming funny jokes'
+    },
+    [{ text: 'Study Python programming', completed: false }]
+  );
+  assert.equal(unknownOverlap.verdict, 'allow');
+  assert.ok(unknownOverlap.signals.taskRelevance >= 0.60);
+  assert.equal(unknownOverlap.needsAI, true);
 });

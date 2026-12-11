@@ -44,17 +44,20 @@ export function stemToken(token) {
 export function tokenize(text) {
   if (!text || typeof text !== 'string') return [];
   const raw = text
-    .toLowerCase()
+    .normalize('NFC')
     .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .split(/[^a-z0-9]+/g)
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/gu)
     .filter((t) => t.length >= 2 && !STOPWORDS.has(t));
 
   const out = [];
   for (const t of raw) {
     out.push(t);
-    const stemmed = stemToken(t);
-    if (stemmed && stemmed !== t && stemmed.length >= 2) {
-      out.push(stemmed);
+    if (/^[a-z]+$/.test(t)) {
+      const stemmed = stemToken(t);
+      if (stemmed && stemmed !== t && stemmed.length >= 2) {
+        out.push(stemmed);
+      }
     }
   }
   return out;
@@ -266,7 +269,7 @@ export function classifyLocally(pageContext, tasks = [], options = {}) {
         reason: `Content on ${hostname} aligns with your task (${matchedTaskTokens.slice(0, 3).join(', ')}).`,
         category: 'work-content',
         engine: 'local-heuristic',
-        needsAI: hasPageSignal && taskRelevance < 0.60,
+        needsAI: hasPageSignal,
         signals
       };
     }
@@ -307,7 +310,7 @@ export function classifyLocally(pageContext, tasks = [], options = {}) {
       reason: `Page matches your task keywords (${matchedTaskTokens.slice(0, 3).join(', ')}).`,
       category: 'work-inferred',
       engine: 'local-heuristic',
-      needsAI: hasPageSignal && taskRelevance < 0.60,
+      needsAI: hasPageSignal,
       signals
     };
   }

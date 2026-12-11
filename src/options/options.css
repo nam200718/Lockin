@@ -591,3 +591,115 @@
   color: var(--danger);
   font-weight: 500;
 }
+
+.suggestions-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+}
+
+.suggestions-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.suggestions-panel-title {
+  font-family: var(--font-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.suggestions-close-btn {
+  padding: 2px 6px;
+  font-size: var(--text-sm);
+}
+
+.suggestion-list {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.suggestion-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  cursor: pointer;
+}
+
+.suggestion-row:last-child {
+  border-bottom: none;
+}
+
+.suggestion-row:hover:not(.is-blocked) {
+  background: var(--bg-subtle);
+}
+
+.suggestion-row.is-blocked {
+  opacity: 0.68;
+  cursor: default;
+}
+
+.suggestion-check {
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+
+.suggestion-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.suggestion-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.suggestion-domain {
+  font-family: var(--font-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.suggestion-tag {
+  font-family: var(--font-primary);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.suggestion-tag-dual {
+  background: var(--accent-tint);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.suggestion-tag-blocked {
+  border-color: var(--border-strong);
+  color: var(--text-muted);
+}
+
+.suggestion-meta {
+  font-family: var(--font-primary);
+  font-size: 12px;
+  color: var(--text-secondary);
+}

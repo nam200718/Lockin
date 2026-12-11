@@ -271,21 +271,11 @@ export function buildPageBrief(pageContext, tier1Signals = null, options = {}) {
   if (tier1Signals && typeof tier1Signals === 'object') {
     const signalParts = [];
     if (tier1Signals.domainPrior) signalParts.push(`prior=${tier1Signals.domainPrior}`);
-    if (typeof tier1Signals.taskRelevance === 'number') {
-      signalParts.push(
-        tier1Signals.taskRelevance > 0
-          ? `taskOverlap=${tier1Signals.taskRelevance.toFixed(2)}`
-          : 'taskOverlap=none'
-      );
-    }
     if (typeof tier1Signals.distractionSignal === 'number' && tier1Signals.distractionSignal >= 0.20) {
       signalParts.push(`distraction=${tier1Signals.distractionSignal.toFixed(2)}`);
     }
     if (tier1Signals.mixedSignals) signalParts.push('mixedSignals=true');
     if (tier1Signals.taskExplicitlyMentionsSite) signalParts.push('taskMentionsSite=true');
-    if (Array.isArray(tier1Signals.matchedTaskTokens) && tier1Signals.matchedTaskTokens.length > 0) {
-      signalParts.push(`matchedTokens=${tier1Signals.matchedTaskTokens.slice(0, 5).join(',')}`);
-    }
     if (signalParts.length > 0) {
       lines.push(`Heuristic Signals: ${signalParts.join(' | ')}`);
     }

@@ -61,6 +61,19 @@ function buildCacheKey(pageContext, tasks, settings) {
   return `${hostname}::${pathBucket}::${titleKey}::${strictness}::${hashTasks(tasks)}`;
 }
 
+function buildUrlBlockCacheKey(pageContext, tasks, settings) {
+  const hostname = pageContext.hostname || '';
+  let pathBucket = '/';
+  try {
+    const parsed = new URL(pageContext.url);
+    pathBucket = `${parsed.pathname}${parsed.search.slice(0, 60)}`;
+  } catch {
+    pathBucket = '';
+  }
+  const strictness = settings?.strictness || 'balanced';
+  return `${hostname}::${pathBucket}::${strictness}::${hashTasks(tasks)}`;
+}
+
 const QUERY_PARAM_KEYS = ['q', 'query', 'search_query', 's', 'k', 'term', 'keyword'];
 
 function isQueryDrivenUrl(urlString) {
@@ -97,6 +110,7 @@ function buildHostCacheKey(hostname, tasks, settings) {
 export function createClassifierPipeline(deps = {}) {
   const cacheMap = deps.cacheMap || new Map();
   const hostCacheMap = deps.hostCacheMap || new Map();
+  const urlBlockCacheMap = deps.urlBlockCacheMap || new Map();
   const rubricCacheMap = deps.rubricCacheMap || new Map();
   const inFlightRubrics = new Map();
   const storage = deps.storage || null;
@@ -126,6 +140,13 @@ export function createClassifierPipeline(deps = {}) {
               }
             }
           }
+          if (saved && Array.isArray(saved.urlBlocks)) {
+            for (const [k, v] of saved.urlBlocks) {
+              if (typeof k === 'string' && v && !urlBlockCacheMap.has(k)) {
+                urlBlockCacheMap.set(k, v);
+              }
+            }
+          }
           if (saved && Array.isArray(saved.rubrics)) {
             for (const [k, v] of saved.rubrics) {
               if (typeof k === 'string' && v && !rubricCacheMap.has(k)) {
@@ -148,8 +169,9 @@ export function createClassifierPipeline(deps = {}) {
     try {
       const urls = Array.from(cacheMap.entries()).slice(-250);
       const hosts = Array.from(hostCacheMap.entries()).slice(-200);
+      const urlBlocks = Array.from(urlBlockCacheMap.entries()).slice(-250);
       const rubrics = Array.from(rubricCacheMap.entries()).slice(-20);
-      Promise.resolve(storage.set({ urls, hosts, rubrics })).catch(() => {});
+      Promise.resolve(storage.set({ urls, hosts, urlBlocks, rubrics })).catch(() => {});
     } catch {
       // Ignore storage persistence errors
     }
@@ -158,6 +180,7 @@ export function createClassifierPipeline(deps = {}) {
   function clearCache() {
     cacheMap.clear();
     hostCacheMap.clear();
+    urlBlockCacheMap.clear();
     rubricCacheMap.clear();
     inFlightRubrics.clear();
     hydrated = true;
@@ -306,6 +329,16 @@ export function createClassifierPipeline(deps = {}) {
       };
     }
 
+    const urlBlockKey = buildUrlBlockCacheKey(pageContext, tasks, settings);
+    if (!options.bypassCache && urlBlockCacheMap.has(urlBlockKey)) {
+      const blockHit = urlBlockCacheMap.get(urlBlockKey);
+      return {
+        ...blockHit,
+        cached: true,
+        timestamp: now
+      };
+    }
+
     // Tier 1: Fast local semantic + heuristic scorer
     const tier1 = classifyLocally(pageContext, tasks, { strictness: settings.strictness });
 
@@ -403,6 +436,14 @@ export function createClassifierPipeline(deps = {}) {
       }
       cacheMap.set(cacheKey, finalDecision);
 
+      if (finalDecision.verdict === 'block') {
+        if (urlBlockCacheMap.size >= 250) {
+          const firstUrlBlockKey = urlBlockCacheMap.keys().next().value;
+          urlBlockCacheMap.delete(firstUrlBlockKey);
+        }
+        urlBlockCacheMap.set(urlBlockKey, finalDecision);
+      }
+
       const conf = Number(finalDecision.confidence);
       const hostCacheEligible =
         aiResult &&
@@ -431,8 +472,58 @@ export function createClassifierPipeline(deps = {}) {
     };
   }
 
+  async function peekCache(rawPageContext, options = {}) {
+    if (options.bypassCache) return null;
+    const tasks = options.tasks || [];
+    const settings = { ...DEFAULT_SETTINGS, ...(options.settings || {}) };
+    const now = Date.now();
+    const url = String(rawPageContext?.url || '');
+    const hostname = normalizeHostname(rawPageContext?.hostname || url);
+    if (!hostname) return null;
+
+    const pageContext = {
+      ...rawPageContext,
+      url,
+      hostname
+    };
+
+    await ensureHydrated();
+    const cacheKey = buildCacheKey(pageContext, tasks, settings);
+    if (cacheMap.has(cacheKey)) {
+      return {
+        ...cacheMap.get(cacheKey),
+        cached: true,
+        timestamp: now
+      };
+    }
+
+    const domainPrior = getDomainPrior(hostname);
+    const queryDriven = isQueryDrivenUrl(url);
+    const hostCacheKey = buildHostCacheKey(hostname, tasks, settings);
+    if (!queryDriven && domainPrior === 'unknown' && hostCacheMap.has(hostCacheKey)) {
+      return {
+        ...hostCacheMap.get(hostCacheKey),
+        cached: true,
+        hostCached: true,
+        timestamp: now
+      };
+    }
+
+    const urlBlockKey = buildUrlBlockCacheKey(pageContext, tasks, settings);
+    if (urlBlockCacheMap.has(urlBlockKey)) {
+      return {
+        ...urlBlockCacheMap.get(urlBlockKey),
+        cached: true,
+        timestamp: now
+      };
+    }
+
+    return null;
+  }
+
   return {
     classifyPage,
+    peekCache,
     warmRubric,
     clearCache
   };

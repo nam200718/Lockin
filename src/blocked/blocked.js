@@ -1,8 +1,10 @@
 import { normalizeHostname } from '../classifier/domain-rules.js';
+import { extractTargetUrlFromSearch, isDnrBlockedSearch } from '../core/dnr-rules.js';
 import { getActivePhase, isBreakPhase } from '../core/session.js';
 
-const params = new URLSearchParams(window.location.search);
-const targetUrl = params.get('url') || '';
+const rawSearch = window.location.search;
+const dnrBlocked = isDnrBlockedSearch(rawSearch);
+const targetUrl = extractTargetUrlFromSearch(rawSearch);
 const hostname = normalizeHostname(targetUrl) || 'This site';
 
 const els = {
@@ -145,6 +147,18 @@ if (globalThis.chrome?.storage?.onChanged) {
 async function init() {
   if (!globalThis.chrome?.runtime?.sendMessage) {
     return;
+  }
+
+  if (dnrBlocked && targetUrl) {
+    try {
+      window.history.replaceState(null, '', `?url=${encodeURIComponent(targetUrl)}`);
+    } catch {
+      // Ignore history API edge cases
+    }
+    chrome.runtime.sendMessage({
+      type: 'RECORD_DNR_BLOCK',
+      payload: { url: targetUrl, hostname }
+    }).catch(() => {});
   }
 
   try {

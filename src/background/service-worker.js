@@ -27,11 +27,20 @@ import {
   saveLeaderboardDevice,
   saveLeaderboardQueue,
   saveLeaderboardState,
+  saveOnboardingState,
   saveSession,
   saveSettings,
   saveStreak,
   saveTasks
 } from '../core/storage.js';
+import {
+  DEFAULT_HISTORY_WINDOW_DAYS,
+  DEFAULT_TOP_K,
+  buildFallbackSuggestions,
+  computeTopKDistractions,
+  mergeBlockedDomains
+} from '../core/distraction-suggestions.js';
+import { buildDynamicBlockRules } from '../core/dnr-rules.js';
 import {
   awardBadgesForStreak,
   createInitialBadgesState,
@@ -78,8 +87,67 @@ const leaderboardClient = createLeaderboardClient();
 const inFlightTabs = new Map();
 const lastEvaluatedKeyByTab = new Map();
 const pendingReevalTabs = new Set();
+const recentlyBlockedByTab = new Map();
 let lifecycleSyncPromise = null;
 let flushQueuePromise = null;
+let cachedLocalState = null;
+let dnrSyncChain = Promise.resolve();
+
+function getCachedLocalState() {
+  return cachedLocalState;
+}
+
+function invalidateCachedLocalState() {
+  cachedLocalState = null;
+}
+
+if (globalThis.chrome?.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((_changes, areaName) => {
+    if (areaName === 'local') {
+      invalidateCachedLocalState();
+    }
+  });
+}
+
+function canUseCachedActiveState(state, now = Date.now()) {
+  if (!state || !state.session || state.session.status !== 'active') return false;
+  if (now >= state.session.endsAt) return false;
+  const phase = getActivePhase(state.session, now);
+  if (!phase) return false;
+  if (phase.index !== state.session.lastNotifiedPhaseIndex) return false;
+  if (now >= phase.endsAt) return false;
+  return true;
+}
+
+async function syncDynamicBlockRules(state, now = Date.now()) {
+  if (!globalThis.chrome?.declarativeNetRequest?.updateDynamicRules) return;
+  const job = async () => {
+    try {
+      const targetState = state || (await getAllState());
+      const session = targetState?.session || null;
+      const enforced = isBlockingEnforced(session, now);
+      const blockedPageBaseUrl = chrome.runtime.getURL('src/blocked/blocked.html');
+      const addRules = buildDynamicBlockRules({
+        blockingEnforced: enforced,
+        tasks: targetState?.tasks || [],
+        settings: targetState?.settings || {},
+        sessionAllowedDomains: session?.sessionAllowedDomains || [],
+        blockedPageBaseUrl
+      });
+      const existing = await chrome.declarativeNetRequest.getDynamicRules();
+      const removeRuleIds = existing.map((r) => r.id);
+      if (removeRuleIds.length === 0 && addRules.length === 0) return;
+      await chrome.declarativeNetRequest.updateDynamicRules({
+        removeRuleIds,
+        addRules
+      });
+    } catch {
+      // Ignore DNR sync errors on restricted or unsupported contexts
+    }
+  };
+  dnrSyncChain = dnrSyncChain.then(job, job);
+  await dnrSyncChain;
+}
 
 function getEffectiveAiProvider(settings) {
   if (settings?.aiProvider === 'openrouter') return 'openrouter';
@@ -88,6 +156,20 @@ function getEffectiveAiProvider(settings) {
     Boolean(String(settings?.openrouterApiKey || '').trim()) || Boolean(settings?.openrouterUseProxy);
   return hasOpenRouter ? 'openrouter' : 'gemini-nano';
 }
+
+const DUAL_USE_PLACEHOLDER_TITLES = new Set([
+  'youtube',
+  'reddit',
+  'reddit - dive into anything',
+  'x',
+  'twitter',
+  'discord',
+  'medium',
+  'linkedin',
+  'quora',
+  'twitch',
+  'vimeo'
+]);
 
 function isPlaceholderTitle(title, url) {
   const cleanTitle = String(title || '').trim().toLowerCase();
@@ -102,6 +184,14 @@ function isPlaceholderTitle(title, url) {
     .replace(/\/+$/, '');
   if (host && (normTitle === host || normTitle.startsWith(`${host}/`))) return true;
   if (normUrl && normTitle === normUrl) return true;
+  if (getDomainPrior(host) === 'dual-use' && DUAL_USE_PLACEHOLDER_TITLES.has(cleanTitle)) {
+    try {
+      const parsed = new URL(url);
+      if (parsed.pathname && parsed.pathname !== '/') return true;
+    } catch {
+      // Ignore URL parse error
+    }
+  }
   return false;
 }
 
@@ -317,6 +407,7 @@ async function syncBackfillIfNeeded() {
  */
 async function runSyncSessionLifecycle(now = Date.now()) {
   const state = await getAllState();
+  cachedLocalState = state;
   const { session, tasks, streak } = state;
 
   if (!session || session.status !== 'active') {
@@ -350,6 +441,14 @@ async function runSyncSessionLifecycle(now = Date.now()) {
     await syncAlarmsForSession(null, now);
     await updateBadge(null, now);
     lastEvaluatedKeyByTab.clear();
+    const completedState = {
+      ...state,
+      session: completed,
+      streak: nextStreak,
+      badges: badgesState
+    };
+    cachedLocalState = completedState;
+    await syncDynamicBlockRules(completedState, now);
 
     if (state.leaderboard?.optedIn && state.leaderboardDevice) {
       await enqueueLeaderboardItem({
@@ -399,6 +498,9 @@ async function runSyncSessionLifecycle(now = Date.now()) {
     await syncAlarmsForSession(updatedSession, now);
     await updateBadge(updatedSession, now);
     lastEvaluatedKeyByTab.clear();
+    const updatedPhaseState = { ...state, session: updatedSession };
+    cachedLocalState = updatedPhaseState;
+    await syncDynamicBlockRules(updatedPhaseState, now);
 
     if (isBreakPhase(phase)) {
       const breakLabel = phase.type === 'long_break' ? 'Long break' : 'Short break';
@@ -423,6 +525,10 @@ async function runSyncSessionLifecycle(now = Date.now()) {
 }
 
 async function syncSessionLifecycle(now = Date.now()) {
+  const cached = getCachedLocalState();
+  if (canUseCachedActiveState(cached, now)) {
+    return cached;
+  }
   if (lifecycleSyncPromise) {
     return await lifecycleSyncPromise;
   }
@@ -477,12 +583,21 @@ async function extractPageMetadata(tabId) {
             'nav, header, footer, aside, script, style, noscript, [role="dialog"], [aria-modal="true"], [hidden], [aria-hidden="true"]';
           const blockTexts = [];
           const blocks = contentRoot.querySelectorAll('h1, h2, h3, p, li');
+          let totalLen = 0;
+          let inspectedCount = 0;
           for (const el of blocks) {
+            if (inspectedCount >= 45 || totalLen >= 520) break;
+            inspectedCount += 1;
+            const rawText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!rawText) continue;
             if (el.closest(skipSelector)) continue;
             const style = globalThis.getComputedStyle ? globalThis.getComputedStyle(el) : null;
             if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
-            const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-            if (text) blockTexts.push(text);
+            const text = (el.innerText || rawText).replace(/\s+/g, ' ').trim();
+            if (text) {
+              blockTexts.push(text);
+              totalLen += text.length + 1;
+            }
           }
           rawBody = blockTexts.join(' ');
           if (rawBody.length < 40) {
@@ -560,14 +675,23 @@ async function evaluateTab(tab, options = {}) {
   const hostname = normalizeHostname(tab.url);
   if (!hostname) return;
 
+  const recentBlock = recentlyBlockedByTab.get(tab.id);
+  if (recentBlock && recentBlock.url === tab.url && Date.now() - recentBlock.at < 2000) {
+    return;
+  }
+
+  const phase = options.phase || 'complete';
+  const evalTier = phase === 'dom-ready' || phase === 'complete' ? 'dom' : phase;
+
   // Deduplicate repeated events for the exact same tab state
-  const evalSignature = `${tab.url}::${tab.title || ''}::${options.phase || 'complete'}`;
+  const evalSignature = `${tab.url}::${tab.title || ''}::${evalTier}`;
   if (!options.force && lastEvaluatedKeyByTab.get(tab.id) === evalSignature) {
     return;
   }
 
+  const isEarlyNavPhase = phase === 'before-navigate' || phase === 'loading';
   if (inFlightTabs.has(tab.id)) {
-    if (options.phase !== 'loading') {
+    if (!isEarlyNavPhase) {
       pendingReevalTabs.add(tab.id);
     }
     return;
@@ -576,21 +700,40 @@ async function evaluateTab(tab, options = {}) {
 
   try {
     const prior = getDomainPrior(hostname);
-
-    // During 'loading', fast-block clear distractions, custom blocks, or high-confidence URL distractions;
-    // wait for early title or DOM content on ambiguous/dual-use sites.
-    if (options.phase === 'loading') {
-      const isCustomBlock = settings.alwaysBlockDomains.some(
+    const isAllowlisted =
+      settings.alwaysAllowDomains.some(
+        (d) => hostname === normalizeHostname(d) || hostname.endsWith(`.${normalizeHostname(d)}`)
+      ) ||
+      (session.sessionAllowedDomains || []).some(
         (d) => hostname === normalizeHostname(d) || hostname.endsWith(`.${normalizeHostname(d)}`)
       );
-      if (prior !== 'distraction' && !isCustomBlock) {
-        const fastUrlDecision = classifyLocally(
-          { url: tab.url, hostname, title: '' },
-          state.tasks,
-          { strictness: settings.strictness }
+
+    // During 'before-navigate' or 'loading', fast-allow allowlists, hit cached blocks,
+    // or fast-block clear distractions / custom blocks / high-confidence URL distractions.
+    if (isEarlyNavPhase) {
+      if (isAllowlisted) {
+        return;
+      }
+
+      const cachedEarly = await pipeline.peekCache(
+        { url: tab.url, hostname, title: '' },
+        { tasks: state.tasks, settings }
+      );
+      const hasCachedBlock = cachedEarly?.verdict === 'block';
+
+      if (!hasCachedBlock) {
+        const isCustomBlock = settings.alwaysBlockDomains.some(
+          (d) => hostname === normalizeHostname(d) || hostname.endsWith(`.${normalizeHostname(d)}`)
         );
-        if (!(fastUrlDecision.verdict === 'block' && fastUrlDecision.confidence >= 0.75)) {
-          return;
+        if (prior !== 'distraction' && !isCustomBlock) {
+          const fastUrlDecision = classifyLocally(
+            { url: tab.url, hostname, title: '' },
+            state.tasks,
+            { strictness: settings.strictness }
+          );
+          if (!(fastUrlDecision.verdict === 'block' && fastUrlDecision.confidence >= 0.75)) {
+            return;
+          }
         }
       }
     }
@@ -611,7 +754,8 @@ async function evaluateTab(tab, options = {}) {
       domCues: []
     };
 
-    if (options.phase !== 'loading' && options.phase !== 'early-title') {
+    const needsDomExtract = !isEarlyNavPhase && phase !== 'early-title';
+    if (needsDomExtract) {
       const domMeta = await extractPageMetadata(tab.id);
       if (domMeta) {
         pageContext = {
@@ -631,8 +775,11 @@ async function evaluateTab(tab, options = {}) {
       }
     }
 
-    // Re-check blocking is still enforced after async metadata read
-    const freshState = await getAllState();
+    // Re-check blocking is still enforced after async DOM metadata read; skip extra read on fast phases
+    const freshState = needsDomExtract ? await getAllState() : state;
+    if (needsDomExtract) {
+      cachedLocalState = freshState;
+    }
     if (!isBlockingEnforced(freshState.session)) return;
 
     const decision = await pipeline.classifyPage(pageContext, {
@@ -644,6 +791,8 @@ async function evaluateTab(tab, options = {}) {
 
     if (decision.verdict === 'block') {
       lastEvaluatedKeyByTab.delete(tab.id);
+      pendingReevalTabs.delete(tab.id);
+      recentlyBlockedByTab.set(tab.id, { url: tab.url, at: Date.now() });
       const blockedUrl = getBlockedPageUrl({
         url: tab.url,
         title: pageContext.title || hostname,
@@ -748,6 +897,7 @@ async function buildUiPayload() {
       lastSyncError: String(state.leaderboard?.lastSyncError || '')
     },
     settings: state.settings,
+    onboarding: state.onboarding,
     recentDecisions: state.recentDecisions,
     aiNano,
     now
@@ -756,8 +906,9 @@ async function buildUiPayload() {
 
 // --- Chrome Event Listeners ---
 
-chrome.runtime.onInstalled.addListener(async () => {
+chrome.runtime.onInstalled.addListener(async (details) => {
   const state = await syncSessionLifecycle();
+  await syncDynamicBlockRules(state);
   if (isSessionActive(state.session)) {
     await syncAlarmsForSession(state.session);
     await updateBadge(state.session);
@@ -767,10 +918,22 @@ chrome.runtime.onInstalled.addListener(async () => {
   if (state.leaderboard?.optedIn && (state.leaderboardQueue || []).length > 0) {
     flushLeaderboardQueue().catch(() => {});
   }
+  if (
+    details?.reason === 'install' &&
+    !state.onboarding?.completed &&
+    !state.onboarding?.skipped
+  ) {
+    try {
+      await chrome.tabs.create({ url: chrome.runtime.getURL('src/onboarding/onboarding.html') });
+    } catch {
+      // Ignore tab creation errors on restricted startup contexts
+    }
+  }
 });
 
 chrome.runtime.onStartup.addListener(async () => {
   const state = await syncSessionLifecycle();
+  await syncDynamicBlockRules(state);
   if (isSessionActive(state.session)) {
     await syncAlarmsForSession(state.session);
     await updateBadge(state.session);
@@ -810,8 +973,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
 
   if (changeInfo.status === 'loading' || tab.status === 'loading') {
-    const isDualUse = getDomainPrior(normalizeHostname(tab.url)) === 'dual-use';
-    if (isDualUse && changeInfo.title && !isPlaceholderTitle(changeInfo.title, tab.url)) {
+    const prior = getDomainPrior(normalizeHostname(tab.url));
+    const supportsEarlyTitle = prior === 'dual-use' || prior === 'unknown';
+    if (supportsEarlyTitle && changeInfo.title && !isPlaceholderTitle(changeInfo.title, tab.url)) {
       evaluateTab(tab, { phase: 'early-title' });
     } else {
       evaluateTab(tab, { phase: 'loading' });
@@ -823,6 +987,42 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     evaluateTab(tab, { phase: 'complete' });
   }
 });
+
+if (globalThis.chrome?.webNavigation) {
+  chrome.webNavigation.onBeforeNavigate.addListener((details) => {
+    if (details.frameId !== 0 || !details.url || isSystemOrInternalUrl(details.url)) return;
+    evaluateTab({ id: details.tabId, url: details.url, title: '' }, { phase: 'before-navigate' });
+  });
+
+  chrome.webNavigation.onCommitted.addListener((details) => {
+    if (details.frameId !== 0 || !details.url || isSystemOrInternalUrl(details.url)) return;
+    evaluateTab({ id: details.tabId, url: details.url, title: '' }, { phase: 'loading' });
+  });
+
+  chrome.webNavigation.onDOMContentLoaded.addListener(async (details) => {
+    if (details.frameId !== 0 || !details.url || isSystemOrInternalUrl(details.url)) return;
+    let tab = { id: details.tabId, url: details.url, title: '' };
+    try {
+      const liveTab = await chrome.tabs.get(details.tabId);
+      if (liveTab && liveTab.url) tab = liveTab;
+    } catch {
+      // Fallback to navigation details
+    }
+    evaluateTab(tab, { phase: 'dom-ready' });
+  });
+
+  chrome.webNavigation.onHistoryStateUpdated.addListener(async (details) => {
+    if (details.frameId !== 0 || !details.url || isSystemOrInternalUrl(details.url)) return;
+    let tab = { id: details.tabId, url: details.url, title: '' };
+    try {
+      const liveTab = await chrome.tabs.get(details.tabId);
+      if (liveTab && liveTab.url) tab = liveTab;
+    } catch {
+      // Fallback to navigation details
+    }
+    evaluateTab(tab, { phase: 'dom-ready' });
+  });
+}
 
 chrome.tabs.onActivated.addListener(async (activeInfo) => {
   try {
@@ -839,6 +1039,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   inFlightTabs.delete(tabId);
   lastEvaluatedKeyByTab.delete(tabId);
   pendingReevalTabs.delete(tabId);
+  recentlyBlockedByTab.delete(tabId);
 });
 
 // --- Message API for Popup, Blocked Page, and Options ---
@@ -870,12 +1071,14 @@ async function handleMessage(message) {
       };
       const nextTasks = [...state.tasks, newTask];
       await saveTasks(nextTasks);
+      invalidateCachedLocalState();
       pipeline.clearCache();
       lastEvaluatedKeyByTab.clear();
       if (getEffectiveAiProvider(state.settings) === 'gemini-nano' && state.settings.preferGeminiNano) {
         pipeline.warmRubric(nextTasks, state.settings).catch(() => {});
       }
       if (isBlockingEnforced(state.session)) {
+        await syncDynamicBlockRules({ ...state, tasks: nextTasks });
         await evaluateAllOpenTabs();
       }
       return await buildUiPayload();
@@ -887,12 +1090,14 @@ async function handleMessage(message) {
         t.id === payload.taskId ? { ...t, completed: !t.completed } : t
       );
       await saveTasks(nextTasks);
+      invalidateCachedLocalState();
       pipeline.clearCache();
       lastEvaluatedKeyByTab.clear();
       if (getEffectiveAiProvider(state.settings) === 'gemini-nano' && state.settings.preferGeminiNano) {
         pipeline.warmRubric(nextTasks, state.settings).catch(() => {});
       }
       if (isBlockingEnforced(state.session)) {
+        await syncDynamicBlockRules({ ...state, tasks: nextTasks });
         await evaluateAllOpenTabs();
       }
       return await buildUiPayload();
@@ -910,12 +1115,14 @@ async function handleMessage(message) {
       }
       const nextTasks = state.tasks.filter((t) => t.id !== payload.taskId);
       await saveTasks(nextTasks);
+      invalidateCachedLocalState();
       pipeline.clearCache();
       lastEvaluatedKeyByTab.clear();
       if (getEffectiveAiProvider(state.settings) === 'gemini-nano' && state.settings.preferGeminiNano) {
         pipeline.warmRubric(nextTasks, state.settings).catch(() => {});
       }
       if (isBlockingEnforced(state.session)) {
+        await syncDynamicBlockRules({ ...state, tasks: nextTasks });
         await evaluateAllOpenTabs();
       }
       return await buildUiPayload();
@@ -968,8 +1175,10 @@ async function handleMessage(message) {
 
       await clearRecentDecisions();
       await saveSession(newSession);
+      cachedLocalState = { ...state, session: newSession };
       await syncAlarmsForSession(newSession, now);
       await updateBadge(newSession, now);
+      await syncDynamicBlockRules({ ...state, session: newSession }, now);
       pipeline.clearCache();
       resetGeminiNanoSessions();
       lastEvaluatedKeyByTab.clear();
@@ -994,8 +1203,10 @@ async function handleMessage(message) {
 
       const updatedSession = skipCurrentBreak(state.session, now);
       await saveSession(updatedSession);
+      cachedLocalState = { ...state, session: updatedSession };
       await syncAlarmsForSession(updatedSession, now);
       await updateBadge(updatedSession, now);
+      await syncDynamicBlockRules({ ...state, session: updatedSession }, now);
       lastEvaluatedKeyByTab.clear();
 
       await evaluateAllOpenTabs();
@@ -1018,8 +1229,10 @@ async function handleMessage(message) {
 
       await saveSession(stopped);
       await saveStreak(nextStreak);
+      cachedLocalState = { ...state, session: stopped, streak: nextStreak };
       await syncAlarmsForSession(null, now);
       await updateBadge(null, now);
+      await syncDynamicBlockRules({ ...state, session: stopped }, now);
       lastEvaluatedKeyByTab.clear();
 
       if (state.leaderboard?.optedIn && state.leaderboardDevice && state.session.remoteSessionId) {
@@ -1052,6 +1265,8 @@ async function handleMessage(message) {
           sessionAllowedDomains: [...existing, host]
         };
         await saveSession(updatedSession);
+        cachedLocalState = { ...state, session: updatedSession };
+        await syncDynamicBlockRules({ ...state, session: updatedSession });
         pipeline.clearCache();
         lastEvaluatedKeyByTab.clear();
       }
@@ -1067,10 +1282,12 @@ async function handleMessage(message) {
         ? state.settings.alwaysAllowDomains
         : [];
       if (!existing.some((entry) => normalizeHostname(entry) === host)) {
-        await saveSettings({
+        const nextSettings = await saveSettings({
           ...state.settings,
           alwaysAllowDomains: [...existing, host]
         });
+        cachedLocalState = { ...state, settings: nextSettings };
+        await syncDynamicBlockRules({ ...state, settings: nextSettings });
         pipeline.clearCache();
         lastEvaluatedKeyByTab.clear();
       }
@@ -1083,6 +1300,8 @@ async function handleMessage(message) {
         ...state.settings,
         ...payload
       });
+      cachedLocalState = { ...state, settings: nextSettings };
+      await syncDynamicBlockRules({ ...state, settings: nextSettings });
       pipeline.clearCache();
       resetGeminiNanoSessions();
       lastEvaluatedKeyByTab.clear();
@@ -1278,6 +1497,145 @@ async function handleMessage(message) {
       await saveBadges(createInitialBadgesState());
       await clearRecentDecisions();
       return await buildUiPayload();
+    }
+
+    case 'GET_DISTRACTION_SUGGESTIONS': {
+      const now = Date.now();
+      const state = await getAllState();
+      const topK = payload.topK ?? DEFAULT_TOP_K;
+      const windowDays = payload.windowDays ?? DEFAULT_HISTORY_WINDOW_DAYS;
+      const useHistory = payload.useHistory !== false;
+
+      let hasHistoryPermission = false;
+      try {
+        hasHistoryPermission = Boolean(
+          await chrome.permissions?.contains?.({ permissions: ['history'] })
+        );
+      } catch {
+        hasHistoryPermission = false;
+      }
+
+      if (useHistory && hasHistoryPermission && chrome.history?.search) {
+        const items = await chrome.history.search({
+          text: '',
+          startTime: now - windowDays * 24 * 60 * 60 * 1000,
+          maxResults: 5000
+        });
+        const result = computeTopKDistractions(items, {
+          topK,
+          windowDays,
+          now,
+          alwaysAllowDomains: state.settings.alwaysAllowDomains,
+          alwaysBlockDomains: state.settings.alwaysBlockDomains,
+          fallbackOnEmpty: true
+        });
+        return {
+          ...result,
+          hasHistoryPermission: true,
+          historyEmpty: result.source === 'fallback'
+        };
+      }
+
+      const result = buildFallbackSuggestions({
+        topK,
+        windowDays,
+        alwaysAllowDomains: state.settings.alwaysAllowDomains,
+        alwaysBlockDomains: state.settings.alwaysBlockDomains
+      });
+      return {
+        ...result,
+        hasHistoryPermission,
+        historyEmpty: false
+      };
+    }
+
+    case 'APPLY_DISTRACTION_SUGGESTIONS': {
+      const state = await getAllState();
+      const { nextDomains, addedDomains } = mergeBlockedDomains(
+        state.settings.alwaysBlockDomains,
+        Array.isArray(payload.domains) ? payload.domains : []
+      );
+
+      if (addedDomains.length > 0) {
+        const nextSettings = await saveSettings({
+          ...state.settings,
+          alwaysBlockDomains: nextDomains
+        });
+        cachedLocalState = { ...state, settings: nextSettings };
+        await syncDynamicBlockRules({ ...state, settings: nextSettings });
+        pipeline.clearCache();
+        lastEvaluatedKeyByTab.clear();
+        if (isBlockingEnforced(state.session)) {
+          await evaluateAllOpenTabs();
+        }
+      }
+
+      if (payload.markOnboardingComplete) {
+        await saveOnboardingState({
+          completed: true,
+          skipped: false,
+          completedAt: Date.now(),
+          source: payload.source || 'manual',
+          addedCount: addedDomains.length
+        });
+      }
+
+      return {
+        uiState: await buildUiPayload(),
+        addedDomains,
+        totalBlocked: nextDomains.length
+      };
+    }
+
+    case 'SKIP_ONBOARDING': {
+      await saveOnboardingState({
+        completed: false,
+        skipped: true,
+        completedAt: Date.now(),
+        source: 'manual',
+        addedCount: 0
+      });
+      return await buildUiPayload();
+    }
+
+    case 'RECORD_DNR_BLOCK': {
+      const now = Date.now();
+      const state = await syncSessionLifecycle(now);
+      if (!isBlockingEnforced(state.session, now)) {
+        return { recorded: false };
+      }
+      const targetUrl = String(payload.url || '');
+      const hostname = normalizeHostname(payload.hostname || targetUrl);
+      if (!hostname) {
+        return { recorded: false };
+      }
+
+      await appendDecision({
+        url: targetUrl,
+        hostname,
+        title: hostname,
+        verdict: 'block',
+        confidence: 1,
+        reason: `Blocked instantly before page load (${hostname}).`,
+        category: 'instant-block',
+        engine: 'dnr-instant',
+        timestamp: now
+      });
+
+      const latestState = await getAllState();
+      if (
+        latestState.session &&
+        latestState.session.id === state.session.id &&
+        latestState.session.status === 'active'
+      ) {
+        const latestSession = {
+          ...latestState.session,
+          blockedCount: (latestState.session.blockedCount || 0) + 1
+        };
+        await saveSession(latestSession);
+        cachedLocalState = { ...latestState, session: latestSession };
+      }
+      return { recorded: true };
     }
 
     default:

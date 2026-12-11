@@ -23,6 +23,29 @@ function getSyncStorageArea() {
   return globalThis.chrome?.storage?.sync || null;
 }
 
+function normalizeOnboardingState(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      completed: false,
+      skipped: false,
+      completedAt: null,
+      source: null,
+      addedCount: 0
+    };
+  }
+  const rawCompletedAt = raw.completedAt === null || raw.completedAt === undefined
+    ? NaN
+    : Number(raw.completedAt);
+  const allowedSources = new Set(['history', 'fallback', 'manual']);
+  return {
+    completed: Boolean(raw.completed),
+    skipped: Boolean(raw.skipped),
+    completedAt: Number.isFinite(rawCompletedAt) && rawCompletedAt > 0 ? rawCompletedAt : null,
+    source: allowedSources.has(raw.source) ? raw.source : null,
+    addedCount: Math.max(0, Math.floor(Number(raw.addedCount) || 0))
+  };
+}
+
 function normalizeLeaderboardState(lb) {
   if (!lb || typeof lb !== 'object') {
     return {
@@ -56,7 +79,8 @@ export async function getAllState() {
     STORAGE_KEYS.BADGES,
     STORAGE_KEYS.LEADERBOARD,
     STORAGE_KEYS.LEADERBOARD_DEVICE,
-    STORAGE_KEYS.LEADERBOARD_QUEUE
+    STORAGE_KEYS.LEADERBOARD_QUEUE,
+    STORAGE_KEYS.ONBOARDING
   ]);
 
   let leaderboard = data[STORAGE_KEYS.LEADERBOARD] ?? null;
@@ -103,7 +127,8 @@ export async function getAllState() {
     leaderboardDevice,
     leaderboardQueue: Array.isArray(data[STORAGE_KEYS.LEADERBOARD_QUEUE])
       ? data[STORAGE_KEYS.LEADERBOARD_QUEUE]
-      : []
+      : [],
+    onboarding: normalizeOnboardingState(data[STORAGE_KEYS.ONBOARDING])
   };
 }
 
@@ -182,4 +207,10 @@ export async function saveLeaderboardDevice(device) {
 export async function saveLeaderboardQueue(queue) {
   const safeQueue = Array.isArray(queue) ? queue : [];
   await getStorageArea().set({ [STORAGE_KEYS.LEADERBOARD_QUEUE]: safeQueue });
+}
+
+export async function saveOnboardingState(onboarding) {
+  const normalized = normalizeOnboardingState(onboarding);
+  await getStorageArea().set({ [STORAGE_KEYS.ONBOARDING]: normalized });
+  return normalized;
 }

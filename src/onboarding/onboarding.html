@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Welcome · Lockin</title>
+  <link rel="stylesheet" href="../styles/theme.css">
+  <link rel="stylesheet" href="onboarding.css">
+</head>
+<body>
+  <main class="onboarding-container">
+    <section class="onboarding-sheet">
+      <header class="sheet-header">
+        <div class="brand">
+          <img src="../../icons/icon-128.png" alt="Lockin" class="brand-icon">
+          <span class="brand-name">Lockin</span>
+        </div>
+        <span class="header-step">Quick setup</span>
+      </header>
+
+      <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+      <!-- STEP 1: INTRO / PERMISSION PROMPT -->
+      <div id="intro-view" class="view-stack">
+        <div class="headline-block">
+          <h1 class="onboarding-title">Find your top distractions</h1>
+          <p class="onboarding-subtitle">
+            Lockin can scan your last 30 days of browsing history to surface the top sites pulling your attention away—so you don't have to build a blocklist from scratch.
+          </p>
+        </div>
+
+        <div class="privacy-callout">
+          100% local. Your browsing history never leaves this browser. Work, school (<code>.edu</code>), and search sites are automatically excluded.
+        </div>
+
+        <div class="actions-stack">
+          <button id="scan-history-btn" class="btn btn-primary full-width" type="button">
+            Scan last 30 days
+          </button>
+          <div class="actions-row">
+            <button id="use-fallback-btn" class="btn btn-secondary" type="button">
+              Use common suggestions
+            </button>
+            <button id="skip-intro-btn" class="btn btn-ghost" type="button">
+              Skip for now
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- STEP 2: REVIEW TOP-K SUGGESTIONS -->
+      <div id="review-view" class="view-stack hidden">
+        <div class="headline-block">
+          <h1 id="review-title" class="onboarding-title">Top distractions</h1>
+          <p id="review-subtitle" class="onboarding-subtitle">
+            Choose which sites to always block during focus sessions.
+          </p>
+        </div>
+
+        <div id="fallback-notice" class="notice-banner hidden"></div>
+
+        <p class="dual-use-note">
+          Sites marked <strong>AI filters dynamically</strong> are unchecked by default — Lockin allows study pages and blocks feeds on them.
+        </p>
+
+        <div class="list-toolbar">
+          <span id="selection-count-label" class="muted-text tabular">0 selected</span>
+          <div class="toolbar-links">
+            <button id="select-all-btn" class="btn-link" type="button">Select all</button>
+            <button id="reset-defaults-btn" class="btn-link" type="button">Reset defaults</button>
+          </div>
+        </div>
+
+        <div id="onboarding-suggestions-list" class="suggestion-list"></div>
+
+        <div class="actions-stack">
+          <button id="apply-suggestions-btn" class="btn btn-primary full-width" type="button">
+            Block selected sites
+          </button>
+          <div class="actions-row">
+            <button id="rescan-history-btn" class="btn btn-secondary hidden" type="button">
+              Scan history instead
+            </button>
+            <button id="skip-review-btn" class="btn btn-ghost" type="button">
+              Skip for now
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- STEP 3: DONE -->
+      <div id="done-view" class="view-stack hidden">
+        <div class="headline-block">
+          <h1 id="done-title" class="onboarding-title">You're ready to lock in</h1>
+          <p id="done-subtitle" class="onboarding-subtitle"></p>
+        </div>
+
+        <div class="privacy-callout">
+          Click the <strong>Lockin</strong> icon in your Chrome toolbar anytime to add a task and start a focus session.
+        </div>
+
+        <div class="actions-row">
+          <button id="open-settings-btn" class="btn btn-secondary" type="button">
+            Open Settings
+          </button>
+          <button id="close-tab-btn" class="btn btn-primary" type="button">
+            Close tab
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="onboarding.js"></script>
+</body>
+</html>

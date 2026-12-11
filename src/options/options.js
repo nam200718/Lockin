@@ -2,6 +2,7 @@ import { checkGeminiNanoStatus, downloadGeminiNano } from '../classifier/local-a
 import { getBadgeShowcase } from '../core/badges.js';
 import { createInitialStreakState, getRecentDaysActivity } from '../core/streak.js';
 import { createBadgeSvg } from '../ui/badge-icons.js';
+import { renderSuggestionList } from '../ui/suggestion-list.js';
 
 let selectedBadgeId = null;
 let selectedHistoryDateKey = null;
@@ -11,6 +12,9 @@ let openrouterUseProxy = true;
 let latestNanoStatus = 'checking';
 let currentLeaderboardMeta = { pendingSyncCount: 0, lastSyncError: '' };
 let liveRefreshTimer = null;
+let hasHistoryPermission = false;
+let suggestionsController = null;
+let currentSuggestionSource = 'fallback';
 
 const els = {
   saveToast: document.getElementById('save-toast'),
@@ -66,7 +70,15 @@ const els = {
 
   alwaysAllowTextarea: document.getElementById('always-allow-textarea'),
   alwaysBlockTextarea: document.getElementById('always-block-textarea'),
-  saveRulesBtn: document.getElementById('save-rules-btn')
+  saveRulesBtn: document.getElementById('save-rules-btn'),
+  suggestDistractionsBtn: document.getElementById('suggest-distractions-btn'),
+  suggestionsPanel: document.getElementById('distraction-suggestions-panel'),
+  suggestionsPanelTitle: document.getElementById('suggestions-panel-title'),
+  closeSuggestionsBtn: document.getElementById('close-suggestions-btn'),
+  suggestionsStatusNote: document.getElementById('suggestions-status-note'),
+  suggestionsList: document.getElementById('suggestions-list'),
+  applySuggestionsBtn: document.getElementById('apply-suggestions-btn'),
+  rescanSuggestionsBtn: document.getElementById('rescan-suggestions-btn')
 };
 
 async function sendAction(type, payload = {}) {
@@ -518,6 +530,15 @@ async function init() {
     renderLeaderboardState({ optedIn: false, handle: '' });
   }
   await refreshNanoStatus();
+  if (globalThis.chrome?.permissions?.contains) {
+    try {
+      hasHistoryPermission = Boolean(
+        await chrome.permissions.contains({ permissions: ['history'] })
+      );
+    } catch {
+      hasHistoryPermission = false;
+    }
+  }
 }
 
 els.downloadNanoBtn.addEventListener('click', async () => {
@@ -620,6 +641,101 @@ els.saveRulesBtn.addEventListener('click', async () => {
   if (state) {
     renderSettings(state.settings);
     showSavedToast('Saved');
+  }
+});
+
+function updateApplySuggestionsBtn(selectedDomains = []) {
+  const count = selectedDomains.length;
+  els.applySuggestionsBtn.disabled = count === 0;
+  els.applySuggestionsBtn.textContent =
+    count > 0 ? `Add ${count} to Block` : 'Add selected to Block';
+}
+
+async function fetchAndRenderSuggestions(useHistory, { denied = false } = {}) {
+  const result = await sendAction('GET_DISTRACTION_SUGGESTIONS', { useHistory });
+  if (!result) return;
+  hasHistoryPermission = Boolean(result.hasHistoryPermission);
+  currentSuggestionSource = result.source || 'fallback';
+
+  const suggestions = Array.isArray(result.suggestions) ? result.suggestions : [];
+  els.suggestionsPanelTitle.textContent =
+    currentSuggestionSource === 'history'
+      ? `Top ${suggestions.length} from last ${result.windowDays || 30} days`
+      : 'Common student distractions';
+
+  if (denied) {
+    els.suggestionsStatusNote.textContent =
+      'History permission was not granted — showing common suggestions instead.';
+    els.suggestionsStatusNote.classList.remove('hidden');
+  } else if (result.historyEmpty) {
+    els.suggestionsStatusNote.textContent =
+      'No matching distraction sites found in your last 30 days — showing common suggestions instead.';
+    els.suggestionsStatusNote.classList.remove('hidden');
+  } else {
+    els.suggestionsStatusNote.textContent = '';
+    els.suggestionsStatusNote.classList.add('hidden');
+  }
+
+  suggestionsController = renderSuggestionList(els.suggestionsList, suggestions, {
+    source: currentSuggestionSource,
+    onSelectionChange: updateApplySuggestionsBtn
+  });
+  els.suggestionsPanel.classList.remove('hidden');
+}
+
+async function handleSuggestTrigger(btn) {
+  const originalText = btn.textContent;
+  btn.disabled = true;
+  try {
+    let granted = hasHistoryPermission;
+    if (!granted && globalThis.chrome?.permissions?.request) {
+      // Preserve user gesture by requesting permission immediately inside click handler
+      granted = await chrome.permissions.request({ permissions: ['history'] });
+      hasHistoryPermission = Boolean(granted);
+    }
+    btn.textContent = 'Scanning...';
+    await fetchAndRenderSuggestions(granted, { denied: !granted });
+  } catch (err) {
+    els.suggestionsStatusNote.textContent = err.message;
+    els.suggestionsStatusNote.classList.remove('hidden');
+    els.suggestionsPanel.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = originalText;
+  }
+}
+
+els.suggestDistractionsBtn.addEventListener('click', () => {
+  handleSuggestTrigger(els.suggestDistractionsBtn);
+});
+
+els.rescanSuggestionsBtn.addEventListener('click', () => {
+  handleSuggestTrigger(els.rescanSuggestionsBtn);
+});
+
+els.closeSuggestionsBtn.addEventListener('click', () => {
+  els.suggestionsPanel.classList.add('hidden');
+});
+
+els.applySuggestionsBtn.addEventListener('click', async () => {
+  const selected = suggestionsController ? suggestionsController.getSelectedDomains() : [];
+  if (selected.length === 0) return;
+  const manualBlock = parseDomainLines(els.alwaysBlockTextarea.value);
+  const combined = [...manualBlock, ...selected];
+
+  els.applySuggestionsBtn.disabled = true;
+  try {
+    const res = await sendAction('APPLY_DISTRACTION_SUGGESTIONS', {
+      domains: combined,
+      source: currentSuggestionSource
+    });
+    if (res?.uiState?.settings) {
+      renderSettings(res.uiState.settings);
+      await fetchAndRenderSuggestions(hasHistoryPermission);
+      showSavedToast(`Added ${selected.length} ${selected.length === 1 ? 'site' : 'sites'}`);
+    }
+  } finally {
+    els.applySuggestionsBtn.disabled = false;
   }
 });
 

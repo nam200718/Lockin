@@ -12,7 +12,8 @@ export const STORAGE_KEYS = Object.freeze({
   BADGES: 'lockin_badges',
   LEADERBOARD: 'lockin_leaderboard',
   LEADERBOARD_DEVICE: 'lockin_leaderboard_device',
-  LEADERBOARD_QUEUE: 'lockin_leaderboard_queue'
+  LEADERBOARD_QUEUE: 'lockin_leaderboard_queue',
+  ONBOARDING: 'lockin_onboarding'
 });
 
 export const ALARMS = Object.freeze({

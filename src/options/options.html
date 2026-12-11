@@ -109,7 +109,25 @@
         </div>
 
         <div class="group-block divider-top">
-          <h3>Sites</h3>
+          <div class="group-head">
+            <h3>Sites</h3>
+            <button id="suggest-distractions-btn" class="btn btn-secondary" type="button">
+              Suggest distractions
+            </button>
+          </div>
+
+          <div id="distraction-suggestions-panel" class="suggestions-panel hidden">
+            <div class="suggestions-panel-head">
+              <span id="suggestions-panel-title" class="suggestions-panel-title">Top distractions</span>
+              <button id="close-suggestions-btn" class="btn-ghost suggestions-close-btn" type="button" aria-label="Close suggestions">Close</button>
+            </div>
+            <p id="suggestions-status-note" class="muted-text hidden"></p>
+            <div id="suggestions-list" class="suggestion-list"></div>
+            <div class="row-actions">
+              <button id="apply-suggestions-btn" class="btn btn-primary" type="button">Add selected to Block</button>
+              <button id="rescan-suggestions-btn" class="btn btn-secondary" type="button">Rescan</button>
+            </div>
+          </div>
 
           <div class="form-grid">
             <label class="field">
