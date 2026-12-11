@@ -1,4 +1,4 @@
-# Lockin — Zero-Cloud-Bill Local AI Focus Blocker
+# Lockin —  AI Focus Blocker
 
 Lockin is a Manifest V3 Chrome extension that dynamically blocks distracting websites while allowing work-related pages during timed focus sessions—using **100% local on-device AI** with **$0 cloud API costs**.
 
