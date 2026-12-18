@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Lockin — Local AI Focus Blocker",
+  "name": "Lockin",
   "version": "1.0.0",
-  "description": "Dynamically blocks distracting websites using 100% local on-device AI ($0 cloud cost), requires pre-session tasks, no snooze, and tracks daily streaks.",
+  "description": "Dynamic AI focus blocker with mandatory pre-session tasks, Pomodoro breaks, streaks, badges, and a privacy-first leaderboard.",
   "permissions": [
     "storage",
     "tabs",

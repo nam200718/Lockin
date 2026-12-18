@@ -1,41 +1,39 @@
-# Lockin —  AI Focus Blocker
+# Lockin
 
-Lockin is a Manifest V3 Chrome extension that dynamically blocks distracting websites while allowing work-related pages during timed focus sessions—using **100% local on-device AI** with **$0 cloud API costs**.
+Lockin is a Manifest V3 Chrome extension that dynamically blocks distracting websites while allowing work and study pages during timed focus sessions.
 
-## Key Features
+## Features
 
-- **Dynamic Work vs. Distraction Blocking (Zero Cloud Bill)**:
-  - **Tier 0 (Rule Guard & Cache)**: Instant allow for browser/local URLs, SSO/auth domains, your custom Always-Allow work list, and session false-positive overrides; instant block for your Always-Block list.
-  - **Tier 1 (Local Smart Classifier)**: Built-in semantic + heuristic classifier that scores each page's URL, title, headings, and snippet against your active session tasks (e.g., allowing a React tutorial on YouTube while blocking YouTube Shorts or unrelated gaming streams). Works immediately with 0 MB extra download.
-  - **Tier 2 (On-Device Local LLM)**:
-    - **Chrome Built-in AI (Gemini Nano)** via the `LanguageModel` Prompt API (runs locally inside Chrome for $0).
-    - **Optional Local Ollama** (`http://localhost:11434`) fallback if you prefer running local models like `llama3.2:1b`.
-- **Pomodoro Mode (Temporary Unblock on Scheduled Breaks)**:
-  - Choose between **Single Focus** or **Pomodoro** (configurable focus minutes, short/long break minutes, and rounds, plus presets like `25/5 × 4`).
-  - Website blocking **temporarily unblocks automatically** during scheduled Pomodoro breaks and **automatically re-engages** (scanning open tabs) when the next focus round begins.
-  - You can end a break early to resume focus immediately, but you cannot snooze, pause, or trigger breaks early during focus time.
+- **Dynamic AI Website Filtering**:
+  - **OpenRouter (Decider v1.3)** works out of the box with no setup required, or you can supply your own OpenRouter API key in Settings.
+  - **On-device AI** (Chrome built-in Gemini Nano + local heuristic scorer) is available as a private local option in Settings.
+  - **Instant Rule Layer** enforces your custom Always-Allow and Always-Block lists at the network layer with zero delay.
 - **Mandatory Pre-Session To-Do List**:
-  - You must define at least **1 active To-Do task** before the **Start Focus Session** button unlocks. Your tasks also guide the local AI classifier.
-- **No Snooze — Emergency Complete Stop Only**:
-  - No snooze or pause button exists anywhere. To end a session early for an emergency, you must open the emergency stop flow and type `STOP` to confirm—ending the session completely with no streak credit.
-- **Daily Streak System**:
-  - Completing a full focus session updates your daily streak, longest streak, milestones (`1d`, `3d`, `7d`, `14d`, `30d`), and 7-day / 14-day activity history.
+  - You must have at least one active To-Do task before starting a session. Your active tasks guide the AI classifier.
+- **Pomodoro Mode**:
+  - Choose between **Single Focus** and **Pomodoro** (configurable rounds, focus length, short breaks, and long breaks).
+  - Sites automatically unblock during scheduled breaks and re-engage when the next focus round starts.
+- **No Snooze**:
+  - No snooze or pause button exists. Stopping early requires typing `STOP` in the emergency stop flow and awards no streak credit.
+- **Streaks, Badges, and Leaderboard**:
+  - Completing sessions builds your daily streak and unlocks 6 streak badges (`Spark`, `Stride`, `Compass`, `Bastion`, `Prism`, `Crown`).
+  - Opt into the **Leaderboard** with a public handle to compare focus time, streaks, and badges. Export your **Recovery Key** in Settings to restore your handle across devices.
 
-## Load in Chrome (Developer Mode)
+## Privacy
 
-1. Open `chrome://extensions` in Google Chrome.
-2. Enable **Developer mode** (top-right toggle).
-3. Click **Load unpacked** and select this directory (`/home/khanh/.gemini/antigravity/scratch/lockin`).
-4. Pin **Lockin** to your toolbar.
+- Your browsing URLs, page titles, To-Do tasks, and optional personal OpenRouter API key never leave your browser except when classifying a page via the selected AI provider.
+- Cloud AI requests automatically strip URL tokens and opaque IDs, redact PII (emails, phone numbers, payment cards, SSNs, and API tokens), and omit page text, headings, and titles on sensitive pages (password forms, banking, payments, health portals, and webmail).
+- The leaderboard only receives your chosen handle, cryptographic device ID, session mode, duration, and completion date. Browsing history and task text are never sent to the leaderboard.
 
-## Optional: Enable Chrome Built-in Gemini Nano
+## Load in Chrome
 
-If Gemini Nano is not yet enabled on your Chrome installation:
-1. Open `chrome://flags/#optimization-guide-on-device-model` → set to **Enabled BypassPerfRequirement**.
-2. Open `chrome://flags/#prompt-api-for-gemini-nano` → set to **Enabled**.
-3. Relaunch Chrome, open Lockin's **Settings** (gear icon), and click **Download / Initialize Gemini Nano**.
+1. Download or clone this repository and unzip it if needed.
+2. Open `chrome://extensions` in Google Chrome.
+3. Enable **Developer mode** in the top-right corner.
+4. Click **Load unpacked** and select the root `lockin` folder (the folder containing `manifest.json`).
+5. Pin **Lockin** to your Chrome toolbar.
 
-## Running Unit Tests
+## Running Tests
 
 ```bash
 npm test

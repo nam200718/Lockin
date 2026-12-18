@@ -82,17 +82,18 @@ export async function classifyWithOpenRouterDecider(pageContext, tasks, options 
     const data = await res.json().catch(() => ({}));
 
     if (!res.ok) {
-      const errObj = data?.error || data || {};
+      const errObj = typeof data?.error === 'object' && data.error !== null ? data.error : data || {};
+      const errMessage = typeof data?.error === 'string' ? data.error : errObj?.message || '';
       if (res.status === 401 || res.status === 403) {
-        reportDiag(errObj?.message || `OpenRouter authentication failed (HTTP ${res.status}).`);
+        reportDiag(errMessage || `OpenRouter authentication failed (HTTP ${res.status}).`);
       } else if (res.status === 402) {
         const limitSource = errObj?.metadata?.limit_source || '';
-        const hint = errObj?.remedy_hint || errObj?.metadata?.remedy_hint || errObj?.message || 'Insufficient credits.';
+        const hint = errObj?.remedy_hint || errObj?.metadata?.remedy_hint || errMessage || 'Insufficient credits.';
         reportDiag(limitSource ? `OpenRouter limit (${limitSource}): ${hint}` : `OpenRouter limit: ${hint}`);
       } else if (res.status === 429) {
-        reportDiag(errObj?.message || 'OpenRouter rate limit reached (HTTP 429).');
+        reportDiag(errMessage || 'OpenRouter rate limit reached (HTTP 429).');
       } else {
-        reportDiag(errObj?.message || `OpenRouter HTTP ${res.status}`);
+        reportDiag(errMessage || `OpenRouter HTTP ${res.status}`);
       }
       return null;
     }

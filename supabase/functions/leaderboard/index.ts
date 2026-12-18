@@ -7,6 +7,7 @@ const CLIENT_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{4,80}$/;
 const DATE_KEY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const REPLAY_WINDOW_MS = 300_000;
 const DAILY_CAP_MINUTES = 960;
+const MAX_BODY_BYTES = 32_768;
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -132,7 +133,8 @@ async function recomputeAndSaveProfileStats(
     .from("leaderboard_sessions")
     .select("verified_focus_minutes, completed_date")
     .eq("profile_id", profileId)
-    .eq("status", "completed");
+    .eq("status", "completed")
+    .limit(5000);
 
   if (rowsErr) {
     throw new Error("Failed to recompute profile statistics.");
@@ -218,6 +220,11 @@ Deno.serve(async (req: Request) => {
     auth: { persistSession: false, autoRefreshToken: false }
   });
 
+  const contentLength = Number(req.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+    return jsonResponse({ error: "Request body too large." }, 413);
+  }
+
   let body: {
     action?: string;
     deviceId?: string;
@@ -226,10 +233,16 @@ Deno.serve(async (req: Request) => {
     payload?: Record<string, unknown>;
   };
   try {
-    body = await req.json();
+    const rawText = await req.text();
+    if (new TextEncoder().encode(rawText).byteLength > MAX_BODY_BYTES) {
+      return jsonResponse({ error: "Request body too large." }, 413);
+    }
+    body = JSON.parse(rawText);
   } catch {
     return jsonResponse({ error: "Invalid JSON body" }, 400);
   }
+
+  try {
 
   const action = String(body?.action || "");
   const deviceId = String(body?.deviceId || "");
@@ -524,7 +537,8 @@ Deno.serve(async (req: Request) => {
       .from("leaderboard_sessions")
       .select("client_session_id, verified_focus_minutes, completed_date")
       .eq("profile_id", profile.id)
-      .eq("status", "completed");
+      .eq("status", "completed")
+      .limit(5000);
 
     if (existingErr) {
       return jsonResponse({ error: "Failed to load existing sessions." }, 500);
@@ -653,7 +667,8 @@ Deno.serve(async (req: Request) => {
 
     const { data: profiles, error: listErr } = await admin
       .from("leaderboard_profiles")
-      .select("id, handle, total_focus_minutes, current_streak, badge_count, last_completed_date");
+      .select("id, handle, total_focus_minutes, current_streak, badge_count, last_completed_date")
+      .limit(500);
 
     if (listErr) {
       return jsonResponse({ error: "Failed to load leaderboard." }, 500);
@@ -667,7 +682,8 @@ Deno.serve(async (req: Request) => {
         .from("leaderboard_sessions")
         .select("profile_id, verified_focus_minutes")
         .eq("status", "completed")
-        .gte("completed_date", startKey);
+        .gte("completed_date", startKey)
+        .limit(5000);
 
       if (sessListErr) {
         return jsonResponse({ error: "Failed to load session rankings." }, 500);
@@ -736,4 +752,7 @@ Deno.serve(async (req: Request) => {
   }
 
   return jsonResponse({ error: "Unsupported action." }, 400);
+  } catch {
+    return jsonResponse({ error: "Internal server error." }, 500);
+  }
 });

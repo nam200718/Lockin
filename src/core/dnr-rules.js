@@ -7,7 +7,8 @@
 import {
   DISTRACTION_DOMAINS,
   matchesDomainList,
-  normalizeHostname
+  normalizeHostname,
+  sanitizeHttpUrl
 } from '../classifier/domain-rules.js';
 import { tokenize } from '../classifier/local-scorer.js';
 
@@ -148,12 +149,12 @@ export function extractTargetUrlFromSearch(search) {
 
   const unencodedMatch = raw.match(/[?&]url=(https?:\/\/.*)$/i);
   if (unencodedMatch && unencodedMatch[1]) {
-    return unencodedMatch[1];
+    return sanitizeHttpUrl(unencodedMatch[1]);
   }
 
   try {
     const params = new URLSearchParams(raw);
-    return params.get('url') || '';
+    return sanitizeHttpUrl(params.get('url') || '');
   } catch {
     return '';
   }

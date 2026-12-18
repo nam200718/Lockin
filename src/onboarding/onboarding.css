@@ -206,7 +206,7 @@ body {
 
 .suggestion-tag {
   font-family: var(--font-primary);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   padding: 1px 6px;
   border: 1px solid var(--border-hairline);

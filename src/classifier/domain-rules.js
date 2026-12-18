@@ -219,6 +219,27 @@ export function normalizeHostname(rawUrl) {
 }
 
 /**
+ * Validates that a URL uses http: or https: with a non-empty hostname.
+ * Returns normalized href or '' for unsafe/invalid URLs (e.g., javascript:, data:, chrome:).
+ * @param {string} rawUrl
+ * @returns {string}
+ */
+export function sanitizeHttpUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+      return parsed.href;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Checks if URL is browser-internal, local dev, or non-http(s).
  * @param {string} rawUrl
  * @returns {boolean}

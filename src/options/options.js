@@ -580,13 +580,24 @@ els.aiProviderSwitch.addEventListener('click', async (e) => {
   if (!btn) return;
   const provider = btn.dataset.provider === 'gemini-nano' ? 'gemini-nano' : 'openrouter';
   if (provider === selectedAiProvider) return;
+  const prevProvider = selectedAiProvider;
   selectedAiProvider = provider;
   updateAiProviderUi();
-  const state = await sendAction('UPDATE_SETTINGS', { aiProvider: selectedAiProvider });
-  if (state) {
-    renderSettings(state.settings, { preserveFocused: true });
-    showSavedToast('Saved');
+  try {
+    const state = await sendAction('UPDATE_SETTINGS', { aiProvider: selectedAiProvider });
+    if (state) {
+      renderSettings(state.settings, { preserveFocused: true });
+      showSavedToast('Saved');
+    }
+  } catch (err) {
+    selectedAiProvider = prevProvider;
+    updateAiProviderUi();
+    showSavedToast(err.message);
   }
+});
+
+els.openrouterKeyInput.addEventListener('input', () => {
+  els.openrouterProgressText.textContent = '';
 });
 
 els.testOpenRouterBtn.addEventListener('click', async () => {
@@ -614,33 +625,47 @@ els.testOpenRouterBtn.addEventListener('click', async () => {
 });
 
 els.saveAiSettingsBtn.addEventListener('click', async () => {
-  const state = await sendAction('UPDATE_SETTINGS', {
-    aiProvider: selectedAiProvider,
-    preferGeminiNano: true,
-    openrouterUseProxy: true,
-    openrouterApiKey: els.openrouterKeyInput.value.trim(),
-    ollamaEnabled: false,
-    strictness: els.strictnessSelect.value,
-    defaultMode: els.defaultModeSelect.value === 'pomodoro' ? 'pomodoro' : 'single',
-    pomodoroCycles: Math.max(1, Math.min(8, Math.round(Number(els.defaultPomoCycles.value) || 4))),
-    pomodoroWorkMinutes: Math.max(5, Math.min(90, Math.round(Number(els.defaultPomoWork.value) || 25))),
-    pomodoroShortBreakMinutes: Math.max(1, Math.min(30, Math.round(Number(els.defaultPomoShort.value) || 5))),
-    pomodoroLongBreakMinutes: Math.max(5, Math.min(60, Math.round(Number(els.defaultPomoLong.value) || 15)))
-  });
-  if (state) {
-    renderSettings(state.settings);
-    showSavedToast('Saved');
+  els.saveAiSettingsBtn.disabled = true;
+  try {
+    const state = await sendAction('UPDATE_SETTINGS', {
+      aiProvider: selectedAiProvider,
+      preferGeminiNano: true,
+      openrouterUseProxy: true,
+      openrouterApiKey: els.openrouterKeyInput.value.trim(),
+      ollamaEnabled: false,
+      strictness: els.strictnessSelect.value,
+      defaultMode: els.defaultModeSelect.value === 'pomodoro' ? 'pomodoro' : 'single',
+      pomodoroCycles: Math.max(1, Math.min(8, Math.round(Number(els.defaultPomoCycles.value) || 4))),
+      pomodoroWorkMinutes: Math.max(5, Math.min(90, Math.round(Number(els.defaultPomoWork.value) || 25))),
+      pomodoroShortBreakMinutes: Math.max(1, Math.min(30, Math.round(Number(els.defaultPomoShort.value) || 5))),
+      pomodoroLongBreakMinutes: Math.max(5, Math.min(60, Math.round(Number(els.defaultPomoLong.value) || 15)))
+    });
+    if (state) {
+      renderSettings(state.settings);
+      showSavedToast('Saved');
+    }
+  } catch (err) {
+    showSavedToast(err.message);
+  } finally {
+    els.saveAiSettingsBtn.disabled = false;
   }
 });
 
 els.saveRulesBtn.addEventListener('click', async () => {
-  const state = await sendAction('UPDATE_SETTINGS', {
-    alwaysAllowDomains: parseDomainLines(els.alwaysAllowTextarea.value),
-    alwaysBlockDomains: parseDomainLines(els.alwaysBlockTextarea.value)
-  });
-  if (state) {
-    renderSettings(state.settings);
-    showSavedToast('Saved');
+  els.saveRulesBtn.disabled = true;
+  try {
+    const state = await sendAction('UPDATE_SETTINGS', {
+      alwaysAllowDomains: parseDomainLines(els.alwaysAllowTextarea.value),
+      alwaysBlockDomains: parseDomainLines(els.alwaysBlockTextarea.value)
+    });
+    if (state) {
+      renderSettings(state.settings);
+      showSavedToast('Saved');
+    }
+  } catch (err) {
+    showSavedToast(err.message);
+  } finally {
+    els.saveRulesBtn.disabled = false;
   }
 });
 
@@ -665,11 +690,11 @@ async function fetchAndRenderSuggestions(useHistory, { denied = false } = {}) {
 
   if (denied) {
     els.suggestionsStatusNote.textContent =
-      'History permission was not granted — showing common suggestions instead.';
+      'History permission was not granted. Showing common suggestions instead.';
     els.suggestionsStatusNote.classList.remove('hidden');
   } else if (result.historyEmpty) {
     els.suggestionsStatusNote.textContent =
-      'No matching distraction sites found in your last 30 days — showing common suggestions instead.';
+      'No matching distraction sites found in your last 30 days. Showing common suggestions instead.';
     els.suggestionsStatusNote.classList.remove('hidden');
   } else {
     els.suggestionsStatusNote.textContent = '';
@@ -742,14 +767,35 @@ els.applySuggestionsBtn.addEventListener('click', async () => {
 els.resetStatsBtn.addEventListener('click', async () => {
   const confirmed = window.confirm('Reset all streak counts, badges, and history? This cannot be undone.');
   if (!confirmed) return;
-  selectedBadgeId = null;
-  selectedHistoryDateKey = null;
-  els.badgeDetailBar.classList.add('hidden');
-  updateHistoryDetail(null);
-  const state = await sendAction('RESET_STATS');
-  if (state) {
-    renderAnalytics(state);
-    showSavedToast('History reset');
+  els.resetStatsBtn.disabled = true;
+  try {
+    selectedBadgeId = null;
+    selectedHistoryDateKey = null;
+    els.badgeDetailBar.classList.add('hidden');
+    updateHistoryDetail(null);
+    const state = await sendAction('RESET_STATS');
+    if (state) {
+      renderAnalytics(state);
+      showSavedToast('History reset');
+    }
+  } catch (err) {
+    showSavedToast(err.message);
+  } finally {
+    els.resetStatsBtn.disabled = false;
+  }
+});
+
+els.lbHandleInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    els.lbJoinBtn.click();
+  }
+});
+
+els.lbRestoreInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    els.lbRestoreBtn.click();
   }
 });
 

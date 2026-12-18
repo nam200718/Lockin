@@ -1858,3 +1858,29 @@ test('high keyword overlap on dual-use and unknown pages still escalates to Tier
   assert.ok(unknownOverlap.signals.taskRelevance >= 0.60);
   assert.equal(unknownOverlap.needsAI, true);
 });
+
+test('classifyWithOpenRouterDecider surfaces string error messages from proxy responses', async () => {
+  let diag = '';
+  const stringErrFetch = async () => ({
+    ok: false,
+    status: 429,
+    async json() {
+      return { error: 'Rate limit exceeded.' };
+    }
+  });
+
+  const result = await classifyWithOpenRouterDecider(
+    { url: 'https://youtube.com/watch?v=test', hostname: 'youtube.com', title: 'Test Video' },
+    [{ text: 'Study math', completed: false }],
+    {
+      useProxy: true,
+      fetchFn: stringErrFetch,
+      onDiagnostic: (msg) => {
+        diag = msg;
+      }
+    }
+  );
+
+  assert.equal(result, null);
+  assert.equal(diag, 'Rate limit exceeded.');
+});

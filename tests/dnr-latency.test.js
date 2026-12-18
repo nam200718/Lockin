@@ -8,6 +8,7 @@ import {
   isDnrBlockedSearch
 } from '../src/core/dnr-rules.js';
 import { createClassifierPipeline } from '../src/classifier/pipeline.js';
+import { sanitizeHttpUrl } from '../src/classifier/domain-rules.js';
 
 const BLOCKED_BASE = 'chrome-extension://test-ext-id/src/blocked/blocked.html';
 
@@ -173,4 +174,22 @@ test('pipeline.peekCache hits URL-block cache with empty title and host cache fo
     await pipeline.peekCache({ url: ytUrl, hostname: 'youtube.com', title: '' }, { tasks, settings }),
     null
   );
+});
+
+test('sanitizeHttpUrl and extractTargetUrlFromSearch allow http/https and reject unsafe schemes', () => {
+  assert.equal(sanitizeHttpUrl('https://canvas.instructure.com/courses/1?a=1&b=2'), 'https://canvas.instructure.com/courses/1?a=1&b=2');
+  assert.equal(sanitizeHttpUrl('http://example.com/path'), 'http://example.com/path');
+  assert.equal(sanitizeHttpUrl('javascript:alert(1)'), '');
+  assert.equal(sanitizeHttpUrl('data:text/html,<script>alert(1)</script>'), '');
+  assert.equal(sanitizeHttpUrl('chrome://settings'), '');
+  assert.equal(sanitizeHttpUrl('file:///etc/passwd'), '');
+  assert.equal(sanitizeHttpUrl('not a url'), '');
+
+  assert.equal(
+    extractTargetUrlFromSearch('?source=dnr&url=https://www.youtube.com/watch?v=1&t=30'),
+    'https://www.youtube.com/watch?v=1&t=30'
+  );
+  assert.equal(extractTargetUrlFromSearch('?url=javascript%3Aalert(1)'), '');
+  assert.equal(extractTargetUrlFromSearch('?url=data%3Atext%2Fhtml%2C%3Cscript%3E'), '');
+  assert.equal(extractTargetUrlFromSearch('?url=chrome%3A%2F%2Fextensions'), '');
 });

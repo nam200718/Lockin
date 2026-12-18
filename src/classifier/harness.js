@@ -1,3 +1,8 @@
+import {
+  redactSensitiveText,
+  sanitizePageContextForCloud
+} from './privacy-redactor.js';
+
 export const VALID_RELATIONS = Object.freeze([
   'directly_supports',
   'reference_or_tool',
@@ -620,26 +625,42 @@ export const DECIDER_QUESTIONS = Object.freeze({
  * Builds a clean structured state string for Perplexity Decider v1.3.
  */
 export function buildDeciderState(pageContext, tasks, tier1Signals = null, options = {}) {
+  const safeContext = sanitizePageContextForCloud(pageContext);
+  const safeTasks = (Array.isArray(tasks) ? tasks : []).map((t) =>
+    t && typeof t === 'object'
+      ? {
+          ...t,
+          ...(t.title !== undefined ? { title: redactSensitiveText(String(t.title || '')) } : {}),
+          ...(t.text !== undefined ? { text: redactSensitiveText(String(t.text || '')) } : {})
+        }
+      : t
+  );
   const rubric = options?.rubric || null;
   const rubricLines = [];
   if (rubric && typeof rubric === 'object') {
     if (Array.isArray(rubric.needed_topics) && rubric.needed_topics.length > 0) {
-      rubricLines.push(`Topics: ${rubric.needed_topics.join(', ')}`);
+      rubricLines.push(
+        `Topics: ${rubric.needed_topics.map((s) => redactSensitiveText(String(s || ''))).join(', ')}`
+      );
     }
     if (Array.isArray(rubric.allowed_tools) && rubric.allowed_tools.length > 0) {
-      rubricLines.push(`Allowed tools: ${rubric.allowed_tools.join(', ')}`);
+      rubricLines.push(
+        `Allowed tools: ${rubric.allowed_tools.map((s) => redactSensitiveText(String(s || ''))).join(', ')}`
+      );
     }
     if (Array.isArray(rubric.off_task_distractions) && rubric.off_task_distractions.length > 0) {
-      rubricLines.push(`Off-task: ${rubric.off_task_distractions.join(', ')}`);
+      rubricLines.push(
+        `Off-task: ${rubric.off_task_distractions.map((s) => redactSensitiveText(String(s || ''))).join(', ')}`
+      );
     }
   }
 
-  const parts = ['ACTIVE USER TASKS:', buildTaskBrief(tasks)];
+  const parts = ['ACTIVE USER TASKS:', buildTaskBrief(safeTasks)];
   if (rubricLines.length > 0) {
     parts.push('', 'SESSION RUBRIC:', ...rubricLines);
   }
-  parts.push('', 'WEBPAGE SIGNALS:', buildPageBrief(pageContext, tier1Signals, { fast: false }));
-  return parts.join('\n');
+  parts.push('', 'WEBPAGE SIGNALS:', buildPageBrief(safeContext, tier1Signals, { fast: false }));
+  return redactSensitiveText(parts.join('\n'));
 }
 
 /**

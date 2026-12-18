@@ -1,10 +1,10 @@
-import { normalizeHostname } from '../classifier/domain-rules.js';
+import { normalizeHostname, sanitizeHttpUrl } from '../classifier/domain-rules.js';
 import { extractTargetUrlFromSearch, isDnrBlockedSearch } from '../core/dnr-rules.js';
 import { getActivePhase, isBreakPhase } from '../core/session.js';
 
 const rawSearch = window.location.search;
 const dnrBlocked = isDnrBlockedSearch(rawSearch);
-const targetUrl = extractTargetUrlFromSearch(rawSearch);
+const targetUrl = sanitizeHttpUrl(extractTargetUrlFromSearch(rawSearch));
 const hostname = normalizeHostname(targetUrl) || 'This site';
 
 const els = {

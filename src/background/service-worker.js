@@ -53,7 +53,12 @@ import {
   generateLeaderboardIdentity,
   parseRecoveryKey
 } from '../core/leaderboard.js';
-import { getDomainPrior, isSystemOrInternalUrl, normalizeHostname } from '../classifier/domain-rules.js';
+import {
+  getDomainPrior,
+  isSystemOrInternalUrl,
+  normalizeHostname,
+  sanitizeHttpUrl
+} from '../classifier/domain-rules.js';
 import { classifyLocally } from '../classifier/local-scorer.js';
 import {
   checkGeminiNanoStatus,
@@ -552,59 +557,72 @@ async function extractPageMetadata(tabId) {
         const ogTitle = readMeta('meta[property="og:title"]');
         const siteName = readMeta('meta[property="og:site_name"]');
         const ogType = readMeta('meta[property="og:type"]');
-        const author =
-          readMeta('meta[name="author"]') ||
-          readMeta('meta[property="article:author"]') ||
-          (document.querySelector('#owner-name')?.innerText || '').trim();
-        const keywords = readMeta('meta[name="keywords"]');
-        const metaDesc =
-          readMeta('meta[name="description"]') ||
-          readMeta('meta[property="og:description"]');
-
-        const headingEls = document.querySelectorAll(
-          'main h1, main h2, article h1, article h2, h1, h2'
+        const isSensitivePage = Boolean(
+          document.querySelector(
+            'input[type="password"], input[autocomplete^="cc-"], input[autocomplete="one-time-code"], input[name*="cardnumber" i], input[name*="cvv" i], input[name*="ssn" i]'
+          )
         );
-        const headingSet = new Set();
-        for (const el of headingEls) {
-          const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
-          if (text && !headingSet.has(text)) {
-            headingSet.add(text);
-            if (headingSet.size >= 5) break;
-          }
-        }
-        const headings = Array.from(headingSet);
+        const author = isSensitivePage
+          ? ''
+          : readMeta('meta[name="author"]') ||
+            readMeta('meta[property="article:author"]') ||
+            (document.querySelector('#owner-name')?.innerText || '').trim();
+        const keywords = isSensitivePage ? '' : readMeta('meta[name="keywords"]');
+        const metaDesc = isSensitivePage
+          ? ''
+          : readMeta('meta[name="description"]') ||
+            readMeta('meta[property="og:description"]');
 
-        const contentRoot =
-          document.querySelector('main, article, [role="main"], #primary-inner, .post-content') ||
-          document.body;
-        let rawBody = '';
-        if (contentRoot) {
-          const skipSelector =
-            'nav, header, footer, aside, script, style, noscript, [role="dialog"], [aria-modal="true"], [hidden], [aria-hidden="true"]';
-          const blockTexts = [];
-          const blocks = contentRoot.querySelectorAll('h1, h2, h3, p, li');
-          let totalLen = 0;
-          let inspectedCount = 0;
-          for (const el of blocks) {
-            if (inspectedCount >= 45 || totalLen >= 520) break;
-            inspectedCount += 1;
-            const rawText = (el.textContent || '').replace(/\s+/g, ' ').trim();
-            if (!rawText) continue;
-            if (el.closest(skipSelector)) continue;
-            const style = globalThis.getComputedStyle ? globalThis.getComputedStyle(el) : null;
-            if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
-            const text = (el.innerText || rawText).replace(/\s+/g, ' ').trim();
-            if (text) {
-              blockTexts.push(text);
-              totalLen += text.length + 1;
+        const headings = [];
+        if (!isSensitivePage) {
+          const headingEls = document.querySelectorAll(
+            'main h1, main h2, article h1, article h2, h1, h2'
+          );
+          const headingSet = new Set();
+          for (const el of headingEls) {
+            const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+            if (text && !headingSet.has(text)) {
+              headingSet.add(text);
+              if (headingSet.size >= 5) break;
             }
           }
-          rawBody = blockTexts.join(' ');
-          if (rawBody.length < 40) {
-            rawBody = contentRoot.innerText || '';
-          }
+          headings.push(...headingSet);
         }
-        const snippet = rawBody.replace(/\s+/g, ' ').trim().slice(0, 420);
+
+        let snippet = '';
+        if (!isSensitivePage) {
+          const contentRoot =
+            document.querySelector('main, article, [role="main"], #primary-inner, .post-content') ||
+            document.body;
+          let rawBody = '';
+          if (contentRoot) {
+            const skipSelector =
+              'nav, header, footer, aside, script, style, noscript, [role="dialog"], [aria-modal="true"], [hidden], [aria-hidden="true"]';
+            const blockTexts = [];
+            const blocks = contentRoot.querySelectorAll('h1, h2, h3, p, li');
+            let totalLen = 0;
+            let inspectedCount = 0;
+            for (const el of blocks) {
+              if (inspectedCount >= 45 || totalLen >= 520) break;
+              inspectedCount += 1;
+              const rawText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+              if (!rawText) continue;
+              if (el.closest(skipSelector)) continue;
+              const style = globalThis.getComputedStyle ? globalThis.getComputedStyle(el) : null;
+              if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+              const text = (el.innerText || rawText).replace(/\s+/g, ' ').trim();
+              if (text) {
+                blockTexts.push(text);
+                totalLen += text.length + 1;
+              }
+            }
+            rawBody = blockTexts.join(' ');
+            if (rawBody.length < 40) {
+              rawBody = contentRoot.innerText || '';
+            }
+          }
+          snippet = rawBody.replace(/\s+/g, ' ').trim().slice(0, 420);
+        }
 
         const schemaSet = new Set();
         const collectSchemaTypes = (node) => {
@@ -654,7 +672,8 @@ async function extractPageMetadata(tabId) {
           headings,
           snippet,
           schemaTypes,
-          domCues
+          domCues,
+          isSensitivePage
         };
       }
     });
@@ -770,7 +789,8 @@ async function evaluateTab(tab, options = {}) {
           headings: domMeta.headings || [],
           snippet: domMeta.snippet || '',
           schemaTypes: Array.isArray(domMeta.schemaTypes) ? domMeta.schemaTypes : [],
-          domCues: Array.isArray(domMeta.domCues) ? domMeta.domCues : []
+          domCues: Array.isArray(domMeta.domCues) ? domMeta.domCues : [],
+          isSensitivePage: Boolean(domMeta.isSensitivePage)
         };
       }
     }
@@ -1044,7 +1064,12 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 // --- Message API for Popup, Blocked Page, and Options ---
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const runtimeId = globalThis.chrome?.runtime?.id;
+  if (!runtimeId || sender?.id !== runtimeId) {
+    sendResponse({ ok: false, error: 'Unauthorized sender.' });
+    return false;
+  }
   handleMessage(message)
     .then((data) => sendResponse({ ok: true, data }))
     .catch((err) => sendResponse({ ok: false, error: err?.message || 'Unknown error' }));
@@ -1296,9 +1321,62 @@ async function handleMessage(message) {
 
     case 'UPDATE_SETTINGS': {
       const state = await getAllState();
+      const allowedKeys = new Set([
+        'aiProvider',
+        'openrouterApiKey',
+        'openrouterModel',
+        'openrouterUseProxy',
+        'strictness',
+        'defaultMode',
+        'pomodoroCycles',
+        'pomodoroWorkMinutes',
+        'pomodoroShortBreakMinutes',
+        'pomodoroLongBreakMinutes',
+        'alwaysAllowDomains',
+        'alwaysBlockDomains',
+        'ollamaEnabled',
+        'ollamaUrl',
+        'ollamaModel',
+        'preferGeminiNano'
+      ]);
+      const sanitizedPatch = {};
+      for (const [k, v] of Object.entries(payload || {})) {
+        if (allowedKeys.has(k)) {
+          sanitizedPatch[k] = v;
+        }
+      }
+      if ('aiProvider' in sanitizedPatch) {
+        sanitizedPatch.aiProvider =
+          sanitizedPatch.aiProvider === 'gemini-nano' ? 'gemini-nano' : 'openrouter';
+      }
+      if ('strictness' in sanitizedPatch) {
+        const validStrictness = new Set(['relaxed', 'balanced', 'strict']);
+        sanitizedPatch.strictness = validStrictness.has(sanitizedPatch.strictness)
+          ? sanitizedPatch.strictness
+          : state.settings.strictness;
+      }
+      if ('defaultMode' in sanitizedPatch) {
+        sanitizedPatch.defaultMode =
+          sanitizedPatch.defaultMode === 'pomodoro' ? 'pomodoro' : 'single';
+      }
+      for (const listKey of ['alwaysAllowDomains', 'alwaysBlockDomains']) {
+        if (listKey in sanitizedPatch) {
+          const seen = new Set();
+          const cleaned = [];
+          for (const raw of Array.isArray(sanitizedPatch[listKey]) ? sanitizedPatch[listKey] : []) {
+            const host = normalizeHostname(String(raw || ''));
+            if (host && !seen.has(host)) {
+              seen.add(host);
+              cleaned.push(host);
+              if (cleaned.length >= 200) break;
+            }
+          }
+          sanitizedPatch[listKey] = cleaned;
+        }
+      }
       const nextSettings = await saveSettings({
         ...state.settings,
-        ...payload
+        ...sanitizedPatch
       });
       cachedLocalState = { ...state, settings: nextSettings };
       await syncDynamicBlockRules({ ...state, settings: nextSettings });
@@ -1604,14 +1682,14 @@ async function handleMessage(message) {
       if (!isBlockingEnforced(state.session, now)) {
         return { recorded: false };
       }
-      const targetUrl = String(payload.url || '');
+      const targetUrl = sanitizeHttpUrl(String(payload.url || ''));
       const hostname = normalizeHostname(payload.hostname || targetUrl);
       if (!hostname) {
         return { recorded: false };
       }
 
       await appendDecision({
-        url: targetUrl,
+        url: targetUrl || `https://${hostname}/`,
         hostname,
         title: hostname,
         verdict: 'block',

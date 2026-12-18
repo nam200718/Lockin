@@ -83,9 +83,9 @@ function renderSuggestionsResult(result, { reason = '' } = {}) {
 
   let noticeText = '';
   if (reason === 'denied') {
-    noticeText = 'History permission was not granted — showing common distraction suggestions instead.';
+    noticeText = 'History permission was not granted. Showing common distraction suggestions instead.';
   } else if (result?.historyEmpty) {
-    noticeText = 'No matching distraction sites were found in your last 30 days of history — showing common suggestions instead.';
+    noticeText = 'No matching distraction sites were found in your last 30 days of history. Showing common suggestions instead.';
   }
 
   if (noticeText) {
