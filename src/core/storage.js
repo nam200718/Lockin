@@ -80,7 +80,10 @@ export async function getAllState() {
     STORAGE_KEYS.LEADERBOARD,
     STORAGE_KEYS.LEADERBOARD_DEVICE,
     STORAGE_KEYS.LEADERBOARD_QUEUE,
-    STORAGE_KEYS.ONBOARDING
+    STORAGE_KEYS.ONBOARDING,
+    STORAGE_KEYS.AUTH_SESSION,
+    STORAGE_KEYS.ACTIVE_STUDY_ROOM,
+    STORAGE_KEYS.ACTIVITY_ANALYSIS
   ]);
 
   let leaderboard = data[STORAGE_KEYS.LEADERBOARD] ?? null;
@@ -128,7 +131,10 @@ export async function getAllState() {
     leaderboardQueue: Array.isArray(data[STORAGE_KEYS.LEADERBOARD_QUEUE])
       ? data[STORAGE_KEYS.LEADERBOARD_QUEUE]
       : [],
-    onboarding: normalizeOnboardingState(data[STORAGE_KEYS.ONBOARDING])
+    onboarding: normalizeOnboardingState(data[STORAGE_KEYS.ONBOARDING]),
+    authSession: data[STORAGE_KEYS.AUTH_SESSION] ?? null,
+    activeStudyRoom: data[STORAGE_KEYS.ACTIVE_STUDY_ROOM] ?? null,
+    activityAnalysis: data[STORAGE_KEYS.ACTIVITY_ANALYSIS] ?? null
   };
 }
 
@@ -213,4 +219,35 @@ export async function saveOnboardingState(onboarding) {
   const normalized = normalizeOnboardingState(onboarding);
   await getStorageArea().set({ [STORAGE_KEYS.ONBOARDING]: normalized });
   return normalized;
+}
+
+export async function saveAuthSession(authSession) {
+  if (!authSession) {
+    await getStorageArea().remove(STORAGE_KEYS.AUTH_SESSION);
+    return null;
+  }
+  await getStorageArea().set({ [STORAGE_KEYS.AUTH_SESSION]: authSession });
+  return authSession;
+}
+
+export async function clearAuthSession() {
+  await getStorageArea().remove(STORAGE_KEYS.AUTH_SESSION);
+}
+
+export async function saveActiveStudyRoom(room) {
+  if (!room) {
+    await getStorageArea().remove(STORAGE_KEYS.ACTIVE_STUDY_ROOM);
+    return null;
+  }
+  await getStorageArea().set({ [STORAGE_KEYS.ACTIVE_STUDY_ROOM]: room });
+  return room;
+}
+
+export async function saveActivityAnalysis(analysis) {
+  if (!analysis) {
+    await getStorageArea().remove(STORAGE_KEYS.ACTIVITY_ANALYSIS);
+    return null;
+  }
+  await getStorageArea().set({ [STORAGE_KEYS.ACTIVITY_ANALYSIS]: analysis });
+  return analysis;
 }

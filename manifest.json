@@ -10,8 +10,12 @@
     "scripting",
     "notifications",
     "webNavigation",
-    "declarativeNetRequestWithHostAccess"
+    "declarativeNetRequestWithHostAccess",
+    "sidePanel"
   ],
+  "side_panel": {
+    "default_path": "src/sidepanel/sidepanel.html"
+  },
   "optional_permissions": [
     "history"
   ],

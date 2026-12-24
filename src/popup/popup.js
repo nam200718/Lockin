@@ -10,10 +10,19 @@ let selectedMode = 'single';
 let selectedMinutes = 25;
 let defaultsInitialized = false;
 let countdownTimerId = null;
+let currentWindowId = null;
+
+if (globalThis.chrome?.windows?.getCurrent) {
+  chrome.windows.getCurrent().then((win) => {
+    if (win?.id) currentWindowId = win.id;
+  }).catch(() => {});
+}
 
 const els = {
   headerStreakPill: document.getElementById('header-streak-pill'),
   openOptionsBtn: document.getElementById('open-options-btn'),
+  hubQuickBar: document.getElementById('hub-quick-bar'),
+  quickUserLabel: document.getElementById('quick-user-label'),
   aiStatusText: document.getElementById('ai-status-text'),
   enableNanoBtn: document.getElementById('enable-nano-btn'),
   errorBanner: document.getElementById('error-banner'),
@@ -394,6 +403,18 @@ function render() {
   renderBadgeRibbon(badges);
   renderAiStatusBar(settings);
 
+  if (els.quickUserLabel) {
+    const auth = currentState.auth;
+    const room = currentState.activeStudyRoom;
+    if (room?.room_code) {
+      els.quickUserLabel.textContent = `Room ${room.room_code}`;
+    } else if (auth?.signedIn && auth?.profile?.username) {
+      els.quickUserLabel.textContent = `@${auth.profile.username}`;
+    } else {
+      els.quickUserLabel.textContent = 'Guest';
+    }
+  }
+
   if (session && session.status === 'active' && Date.now() < session.endsAt) {
     els.preView.classList.add('hidden');
     els.activeView.classList.remove('hidden');
@@ -505,6 +526,32 @@ els.openOptionsBtn.addEventListener('click', () => {
     chrome.runtime.openOptionsPage();
   }
 });
+
+if (els.hubQuickBar) {
+  els.hubQuickBar.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.quick-btn');
+    if (!btn) return;
+    const targetTab = btn.dataset.openTab || 'study';
+    try {
+      await chrome.storage?.session?.set?.({ lockin_sidepanel_tab: targetTab });
+    } catch {
+      // Ignore session storage unavailability
+    }
+    if (globalThis.chrome?.sidePanel?.open && currentWindowId) {
+      try {
+        await chrome.sidePanel.open({ windowId: currentWindowId });
+        window.close();
+        return;
+      } catch {
+        // Fallback to opening side panel HTML in a tab
+      }
+    }
+    if (globalThis.chrome?.tabs?.create) {
+      chrome.tabs.create({ url: chrome.runtime.getURL('src/sidepanel/sidepanel.html') });
+      window.close();
+    }
+  });
+}
 
 els.enableNanoBtn.addEventListener('click', async () => {
   try {

@@ -13,14 +13,18 @@ export const STORAGE_KEYS = Object.freeze({
   LEADERBOARD: 'lockin_leaderboard',
   LEADERBOARD_DEVICE: 'lockin_leaderboard_device',
   LEADERBOARD_QUEUE: 'lockin_leaderboard_queue',
-  ONBOARDING: 'lockin_onboarding'
+  ONBOARDING: 'lockin_onboarding',
+  AUTH_SESSION: 'lockin_auth_session',
+  ACTIVE_STUDY_ROOM: 'lockin_active_study_room',
+  ACTIVITY_ANALYSIS: 'lockin_activity_analysis'
 });
 
 export const ALARMS = Object.freeze({
   SESSION_END: 'focus-session-end',
   PHASE_CHANGE: 'focus-phase-change',
   BADGE_TICK: 'focus-badge-tick',
-  LEADERBOARD_SYNC: 'leaderboard-sync-retry'
+  LEADERBOARD_SYNC: 'leaderboard-sync-retry',
+  PRESENCE_HEARTBEAT: 'lockin-presence-heartbeat'
 });
 
 export const DURATION_PRESETS = Object.freeze([25, 45, 60, 90]);

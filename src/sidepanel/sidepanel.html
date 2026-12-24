@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lockin Study Hub</title>
+  <link rel="stylesheet" href="../styles/theme.css">
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <div class="hub-shell">
+    <header class="hub-header">
+      <div class="brand">
+        <img src="../../icons/icon-128.png" alt="Lockin" class="brand-icon">
+        <h1 class="brand-title">Lockin</h1>
+      </div>
+      <div class="header-right">
+        <span id="hub-realtime-dot" class="rt-dot hidden" title="Realtime disconnected"></span>
+        <button id="hub-account-pill" class="account-pill" type="button">Sign in</button>
+      </div>
+    </header>
+
+    <nav class="segmented hub-tabs" id="hub-tabs" role="tablist" aria-label="Lockin sections">
+      <button type="button" class="seg-item active" data-tab="study">Study</button>
+      <button type="button" class="seg-item" data-tab="friends">Friends</button>
+      <button type="button" class="seg-item" data-tab="insights">Insights</button>
+      <button type="button" class="seg-item" data-tab="account">Account</button>
+    </nav>
+
+    <div id="hub-banner" class="hub-banner hidden" role="alert"></div>
+    <div id="hub-toast" class="hub-toast hidden" role="status"></div>
+
+    <!-- TAB: STUDY TOGETHER -->
+    <main id="tab-study" class="tab-view">
+      <div id="study-auth-gate" class="notice-box hidden">
+        <p class="muted-text">Sign in with a username &amp; password (no email required) to study with friends, match randomly, or join offline study meetups.</p>
+        <button id="study-goto-auth-btn" class="btn btn-primary full-width" type="button">Go to Account</button>
+      </div>
+
+      <div id="study-authed-content" class="stack-lg hidden">
+        <div class="segmented" id="study-mode-switch" role="tablist" aria-label="Study mode">
+          <button type="button" class="seg-item active" data-study-mode="online">Online</button>
+          <button type="button" class="seg-item" data-study-mode="offline">Offline</button>
+        </div>
+
+        <!-- ONLINE STUDY -->
+        <section id="online-panel" class="stack-lg">
+          <div id="room-invites-box" class="section-box hidden">
+            <div class="section-head">
+              <h2>Room Invites</h2>
+              <span id="room-invites-count" class="section-meta tabular">0</span>
+            </div>
+            <ul id="room-invites-list" class="clean-list"></ul>
+          </div>
+
+          <!-- LOBBY -->
+          <div id="online-lobby" class="stack-md">
+            <div class="section-box">
+              <div class="section-head">
+                <h2>Random Match</h2>
+                <span class="section-meta">Max 6 · Built-in Video</span>
+              </div>
+              <div class="inline-row">
+                <select id="random-topic-select" class="field-input"></select>
+                <button id="random-match-btn" class="btn btn-primary" type="button">Match</button>
+              </div>
+              <p class="micro-note">Zero in-app chat — focus side by side with a live timer, cheers, and Study-Proof photos.</p>
+            </div>
+
+            <div class="section-box">
+              <div class="section-head">
+                <h2>Create Room</h2>
+                <span class="section-meta">Invite friends</span>
+              </div>
+              <div class="stack-sm">
+                <select id="create-topic-select" class="field-input"></select>
+                <div class="inline-row">
+                  <select id="create-vis-select" class="field-input">
+                    <option value="friends">Friends &amp; Code only</option>
+                    <option value="random">Open for Random Match</option>
+                  </select>
+                  <button id="create-room-btn" class="btn btn-secondary" type="button">Create</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="section-box">
+              <div class="section-head">
+                <h2>Join by Room ID</h2>
+              </div>
+              <form id="join-code-form" class="inline-row">
+                <input id="join-code-input" class="field-input" type="text" placeholder="8-char Room Code (e.g. ABCDEFGH)" autocomplete="off">
+                <button class="btn btn-secondary" type="submit">Join</button>
+              </form>
+            </div>
+          </div>
+
+          <!-- ACTIVE ROOM -->
+          <div id="online-active-room" class="stack-md hidden">
+            <div class="room-hero">
+              <div class="section-head">
+                <div>
+                  <div class="room-code-row">
+                    <span id="active-room-code" class="room-code tabular">--------</span>
+                    <button id="copy-room-code-btn" class="btn btn-ghost btn-xs" type="button">Copy</button>
+                  </div>
+                  <div id="active-room-topic" class="room-topic">General Focus</div>
+                </div>
+                <span id="active-room-occupancy" class="pill tabular">1 / 6</span>
+              </div>
+
+              <div class="room-actions">
+                <button id="open-video-room-btn" class="btn btn-primary full-width" type="button">Open Video Room</button>
+                <button id="cheer-all-btn" class="btn btn-secondary" type="button">Cheer All</button>
+              </div>
+            </div>
+
+            <div class="section-box">
+              <div class="section-head">
+                <h3>Participants</h3>
+                <span id="live-cheer-flash" class="cheer-flash hidden"></span>
+              </div>
+              <ul id="room-members-list" class="clean-list"></ul>
+            </div>
+
+            <div class="section-box">
+              <div class="section-head">
+                <h3>Invite Friends</h3>
+                <button id="refresh-room-btn" class="btn btn-ghost btn-xs" type="button">Refresh</button>
+              </div>
+              <div id="room-invite-friends-list" class="chip-wrap"></div>
+            </div>
+
+            <div class="section-box">
+              <div class="section-head">
+                <h3>Study-Proof</h3>
+                <span class="section-meta">Private · max 2 MB</span>
+              </div>
+              <input id="proof-caption-input" class="field-input" type="text" maxlength="80" placeholder="Short caption (optional, e.g. Finished Ch. 3)" autocomplete="off">
+              <div class="inline-row">
+                <label class="btn btn-secondary file-btn">
+                  Upload Photo
+                  <input id="proof-file-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+                </label>
+                <button id="open-webcam-btn" class="btn btn-secondary" type="button">Webcam Snap</button>
+              </div>
+
+              <div id="webcam-box" class="webcam-box hidden">
+                <video id="webcam-video" autoplay playsinline muted></video>
+                <canvas id="webcam-canvas" class="hidden"></canvas>
+                <div class="inline-row">
+                  <button id="capture-webcam-btn" class="btn btn-primary full-width" type="button">Capture &amp; Post</button>
+                  <button id="cancel-webcam-btn" class="btn btn-ghost" type="button">Cancel</button>
+                </div>
+              </div>
+
+              <div id="proof-gallery" class="proof-gallery"></div>
+            </div>
+
+            <button id="leave-room-btn" class="btn btn-danger-outline full-width" type="button">Leave Room</button>
+          </div>
+        </section>
+
+        <!-- OFFLINE STUDY MEETUPS -->
+        <section id="offline-panel" class="stack-md hidden">
+          <details class="section-box" id="create-meetup-details">
+            <summary class="summary-head">Create Offline Meetup</summary>
+            <form id="create-meetup-form" class="stack-sm mt-sm">
+              <input id="meetup-subject" class="field-input" type="text" maxlength="80" placeholder="Subject (e.g. Calculus II Midterm)" required>
+              <input id="meetup-location" class="field-input" type="text" maxlength="140" placeholder="Location (e.g. Main Library Floor 3)" required>
+              <div class="grid-2">
+                <label class="field-label">
+                  <span>Start</span>
+                  <input id="meetup-start" class="field-input tabular" type="datetime-local" required>
+                </label>
+                <label class="field-label">
+                  <span>End</span>
+                  <input id="meetup-end" class="field-input tabular" type="datetime-local" required>
+                </label>
+              </div>
+              <div class="grid-2">
+                <label class="field-label">
+                  <span>Seats (1–10)</span>
+                  <input id="meetup-seats" class="field-input tabular" type="number" min="1" max="10" value="3" required>
+                </label>
+                <label class="field-label">
+                  <span>Visibility</span>
+                  <select id="meetup-visibility" class="field-input">
+                    <option value="public">Public</option>
+                    <option value="friends">Friends only</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field-label">
+                <span>Contact Handle (required, hidden until Accept)</span>
+                <input id="meetup-contact" class="field-input" type="text" maxlength="200" placeholder="Phone, Zalo, Messenger, FB link, or email" required>
+              </label>
+              <span id="meetup-contact-hint" class="micro-note"></span>
+              <button class="btn btn-primary full-width" type="submit">Publish Meetup Card</button>
+            </form>
+          </details>
+
+          <div class="segmented" id="offline-filter-switch">
+            <button type="button" class="seg-item active" data-offline-filter="open">Open Meetups</button>
+            <button type="button" class="seg-item" data-offline-filter="mine">My Meetups</button>
+          </div>
+
+          <div id="offline-list" class="stack-sm"></div>
+        </section>
+      </div>
+    </main>
+
+    <!-- TAB: FRIENDS -->
+    <main id="tab-friends" class="tab-view hidden">
+      <div id="friends-auth-gate" class="notice-box hidden">
+        <p class="muted-text">Sign in to find study buddies, see who is focusing, and start instant Friend Match sessions.</p>
+        <button id="friends-goto-auth-btn" class="btn btn-primary full-width" type="button">Go to Account</button>
+      </div>
+
+      <div id="friends-authed-content" class="stack-md hidden">
+        <div class="section-box">
+          <div class="section-head">
+            <h2>Add Friend</h2>
+          </div>
+          <form id="friend-search-form" class="inline-row">
+            <input id="friend-search-input" class="field-input" type="text" placeholder="Username or ID (LK...)" autocomplete="off">
+            <button class="btn btn-secondary" type="submit">Search</button>
+          </form>
+          <ul id="friend-search-results" class="clean-list"></ul>
+        </div>
+
+        <div id="friend-incoming-box" class="section-box hidden">
+          <div class="section-head">
+            <h3>Incoming Requests</h3>
+            <span id="friend-incoming-count" class="section-meta tabular">0</span>
+          </div>
+          <ul id="friend-incoming-list" class="clean-list"></ul>
+        </div>
+
+        <div class="section-box">
+          <div class="section-head">
+            <h3>Study Buddies</h3>
+            <button id="refresh-friends-btn" class="btn btn-ghost btn-xs" type="button">Refresh</button>
+          </div>
+          <ul id="friends-list" class="clean-list"></ul>
+        </div>
+
+        <div id="friend-outgoing-box" class="section-box hidden">
+          <div class="section-head">
+            <h3>Sent Requests</h3>
+          </div>
+          <ul id="friend-outgoing-list" class="clean-list"></ul>
+        </div>
+      </div>
+    </main>
+
+    <!-- TAB: INSIGHTS (ON-DEMAND CHROME ACTIVITY ANALYSIS) -->
+    <main id="tab-insights" class="tab-view hidden">
+      <div class="stack-md">
+        <div class="section-box">
+          <div class="section-head">
+            <h2>Chrome Activity Analysis</h2>
+            <span class="section-meta">On-demand</span>
+          </div>
+          <p class="micro-note">
+            History is grouped locally by root domain and hour of day. Only anonymized counts are sent — never full URLs, paths, titles, or personal info.
+          </p>
+          <div class="segmented" id="analysis-window-switch">
+            <button type="button" class="seg-item" data-days="7">7 days</button>
+            <button type="button" class="seg-item active" data-days="14">14 days</button>
+            <button type="button" class="seg-item" data-days="30">30 days</button>
+          </div>
+          <button id="run-analysis-btn" class="btn btn-primary full-width" type="button">
+            Show my activities analysis on Chrome
+          </button>
+        </div>
+
+        <div id="analysis-results" class="stack-md hidden">
+          <div class="section-box">
+            <div class="section-head">
+              <h3>Summary</h3>
+              <span id="analysis-source-pill" class="pill">AI</span>
+            </div>
+            <p id="analysis-summary-text" class="body-copy"></p>
+            <div id="analysis-metrics-line" class="micro-note tabular"></div>
+          </div>
+
+          <div class="section-box">
+            <div class="section-head">
+              <h3>24-Hour Pattern</h3>
+              <span class="section-meta">Distraction vs Work</span>
+            </div>
+            <div id="analysis-hourly-chart" class="hourly-chart" aria-label="24-hour browsing activity"></div>
+          </div>
+
+          <div class="section-box">
+            <div class="section-head">
+              <h3>Vulnerable Time Windows</h3>
+            </div>
+            <ul id="analysis-windows-list" class="clean-list"></ul>
+          </div>
+
+          <div class="section-box">
+            <div class="section-head">
+              <h3>Suggested Top-K Blocklist</h3>
+            </div>
+            <div id="analysis-suggestions-list" class="stack-sm"></div>
+            <button id="apply-analysis-blocks-btn" class="btn btn-primary full-width" type="button">Add Selected to Blocklist</button>
+          </div>
+
+          <div class="section-box">
+            <div class="section-head">
+              <h3>Habit Tips</h3>
+            </div>
+            <ul id="analysis-tips-list" class="tips-list"></ul>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- TAB: ACCOUNT -->
+    <main id="tab-account" class="tab-view hidden">
+      <div id="account-signed-out" class="section-box stack-md">
+        <div class="segmented" id="auth-mode-switch">
+          <button type="button" class="seg-item active" data-auth-mode="login">Sign In</button>
+          <button type="button" class="seg-item" data-auth-mode="signup">Sign Up</button>
+        </div>
+        <p class="micro-note">Minimal account: username + password only. No email or sensitive personal data collected.</p>
+        <form id="auth-form" class="stack-sm">
+          <label class="field-label">
+            <span>Username</span>
+            <input id="auth-username" class="field-input" type="text" minlength="3" maxlength="24" placeholder="study_buddy" autocomplete="username" required>
+          </label>
+          <label class="field-label">
+            <span>Password</span>
+            <input id="auth-password" class="field-input" type="password" minlength="8" maxlength="72" placeholder="Minimum 8 characters" autocomplete="current-password" required>
+          </label>
+          <div id="auth-contact-group" class="stack-sm hidden">
+            <label class="field-label">
+              <span>Protected Contact Handle (optional)</span>
+              <input id="auth-contact" class="field-input" type="text" maxlength="200" placeholder="Zalo, Messenger, Phone, or Email">
+            </label>
+            <span id="auth-contact-hint" class="micro-note">Hidden by default. Only unlocked when both sides accept an offline meetup.</span>
+          </div>
+          <button id="auth-submit-btn" class="btn btn-primary full-width" type="submit">Sign In</button>
+        </form>
+      </div>
+
+      <div id="account-signed-in" class="stack-md hidden">
+        <div class="section-box stack-sm">
+          <div class="section-head">
+            <div>
+              <div id="profile-username" class="profile-handle">@username</div>
+              <div class="profile-id-row">
+                <span class="micro-note">Friend ID:</span>
+                <code id="profile-short-code" class="tabular">LK------</code>
+                <button id="copy-short-code-btn" class="btn btn-ghost btn-xs" type="button">Copy</button>
+              </div>
+            </div>
+            <span id="profile-lb-badge" class="pill">Leaderboard linked</span>
+          </div>
+        </div>
+
+        <form id="contact-update-form" class="section-box stack-sm">
+          <div class="section-head">
+            <h3>Protected Contact Handle</h3>
+            <span id="saved-contact-type" class="section-meta">Hidden</span>
+          </div>
+          <p class="micro-note">Hidden by default and only revealed after both sides agree to an offline meetup.</p>
+          <input id="profile-contact-input" class="field-input" type="text" maxlength="200" placeholder="Phone, Zalo, Messenger, FB link, or email">
+          <span id="profile-contact-hint" class="micro-note"></span>
+          <button class="btn btn-secondary full-width" type="submit">Save Protected Contact</button>
+        </form>
+
+        <button id="sign-out-btn" class="btn btn-danger-outline full-width" type="button">Sign Out</button>
+      </div>
+    </main>
+  </div>
+
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>

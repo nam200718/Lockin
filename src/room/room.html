@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Study Room · Lockin</title>
+  <link rel="stylesheet" href="../styles/theme.css">
+  <link rel="stylesheet" href="room.css">
+</head>
+<body>
+  <div class="room-shell">
+    <header class="room-header">
+      <div class="header-left">
+        <img src="../../icons/icon-128.png" alt="Lockin" class="brand-icon">
+        <span class="brand-name">Lockin</span>
+        <span class="header-sep" aria-hidden="true">/</span>
+        <span id="room-code" class="room-code tabular">--------</span>
+        <button id="copy-code-btn" class="btn btn-ghost btn-xs" type="button">Copy</button>
+        <span id="room-topic" class="pill">General Focus</span>
+      </div>
+      <div class="header-right">
+        <span id="room-occupancy" class="pill tabular">1 / 6</span>
+        <span id="rtc-status-pill" class="pill">Connecting</span>
+        <button id="toggle-drawer-btn" class="btn btn-secondary btn-xs" type="button">Room Panel</button>
+        <button id="leave-room-btn" class="btn btn-danger-outline btn-xs" type="button">Leave</button>
+      </div>
+    </header>
+
+    <div id="room-error" class="room-banner hidden" role="alert"></div>
+    <div id="room-toast" class="room-toast hidden" role="status"></div>
+    <div id="room-cheer-banner" class="cheer-banner hidden" aria-live="polite"></div>
+
+    <div class="room-main">
+      <section class="stage-pane">
+        <div id="auth-gate" class="gate-card hidden">
+          <h2>Sign in required</h2>
+          <p class="muted-text">Open the Lockin Study Hub side panel and sign in with your username and password to join this video room.</p>
+          <button id="open-sidepanel-btn" class="btn btn-primary" type="button">Open Study Hub</button>
+        </div>
+
+        <div id="video-grid" class="video-grid" data-count="1"></div>
+      </section>
+
+      <aside id="room-drawer" class="room-drawer">
+        <div class="drawer-section">
+          <div class="drawer-head">
+            <h3>Participants</h3>
+            <span id="drawer-members-count" class="section-meta tabular">1 / 6</span>
+          </div>
+          <ul id="drawer-members-list" class="clean-list"></ul>
+        </div>
+
+        <div class="drawer-section">
+          <div class="drawer-head">
+            <h3>Invite Friends</h3>
+            <button id="refresh-room-btn" class="btn btn-ghost btn-xs" type="button">Refresh</button>
+          </div>
+          <div id="invite-friends-list" class="chip-wrap"></div>
+        </div>
+
+        <div class="drawer-section">
+          <div class="drawer-head">
+            <h3>Study-Proof</h3>
+            <span class="section-meta">Private · max 2 MB</span>
+          </div>
+          <p class="micro-note">Zero in-app chat — share a quick desk snapshot or cheer your buddies on.</p>
+          <input id="proof-caption-input" class="field-input" type="text" maxlength="80" placeholder="Short caption (optional)" autocomplete="off">
+          <div class="inline-row">
+            <button id="drawer-snap-btn" class="btn btn-secondary btn-xs" type="button">Snap from Cam</button>
+            <label class="btn btn-secondary btn-xs file-btn">
+              Upload Photo
+              <input id="proof-file-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+            </label>
+          </div>
+          <div id="proof-gallery" class="proof-gallery"></div>
+        </div>
+      </aside>
+    </div>
+
+    <footer class="control-dock">
+      <div class="dock-left">
+        <span id="local-focus-summary" class="micro-note tabular">Focus: Ready</span>
+      </div>
+      <div class="dock-center">
+        <button id="mic-btn" class="btn dock-btn muted" type="button">Mic Off</button>
+        <button id="cam-btn" class="btn dock-btn" type="button">Cam On</button>
+        <button id="screen-btn" class="btn dock-btn" type="button">Share Screen</button>
+        <button id="snap-btn" class="btn dock-btn" type="button">Snap Proof</button>
+        <button id="cheer-all-btn" class="btn btn-primary dock-btn" type="button">Cheer All</button>
+      </div>
+      <div class="dock-right">
+        <span id="media-hint" class="micro-note">Mic starts muted</span>
+      </div>
+    </footer>
+  </div>
+
+  <canvas id="snap-canvas" class="hidden"></canvas>
+  <script type="module" src="room.js"></script>
+</body>
+</html>

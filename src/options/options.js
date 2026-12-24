@@ -18,6 +18,7 @@ let currentSuggestionSource = 'fallback';
 
 const els = {
   saveToast: document.getElementById('save-toast'),
+  openStudyHubBtn: document.getElementById('open-study-hub-btn'),
   aiActiveStatus: document.getElementById('ai-active-status'),
   aiProviderSwitch: document.getElementById('ai-provider-switch'),
   aiOpenrouterPanel: document.getElementById('ai-openrouter-panel'),
@@ -1000,5 +1001,20 @@ document.addEventListener('visibilitychange', () => {
   dirtyFlags.leaderboard = true;
   scheduleLiveRefresh(0);
 });
+
+if (els.openStudyHubBtn) {
+  els.openStudyHubBtn.addEventListener('click', async () => {
+    try {
+      const win = await chrome.windows?.getCurrent?.();
+      if (globalThis.chrome?.sidePanel?.open && win?.id) {
+        await chrome.sidePanel.open({ windowId: win.id });
+        return;
+      }
+    } catch {
+      // Fallback to tab
+    }
+    chrome.tabs?.create?.({ url: chrome.runtime.getURL('src/sidepanel/sidepanel.html') });
+  });
+}
 
 init();

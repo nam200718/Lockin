@@ -22,7 +22,11 @@ import {
 import {
   appendDecision,
   clearRecentDecisions,
+  clearAuthSession,
   getAllState,
+  saveActiveStudyRoom,
+  saveActivityAnalysis,
+  saveAuthSession,
   saveBadges,
   saveLeaderboardDevice,
   saveLeaderboardQueue,
@@ -53,6 +57,10 @@ import {
   generateLeaderboardIdentity,
   parseRecoveryKey
 } from '../core/leaderboard.js';
+import { validateContactHandle } from '../core/contact-validator.js';
+import { computeFocusProgress, normalizeRoomCode } from '../core/study-room.js';
+import { aggregateChromeActivity, buildFallbackActivityAnalysis } from '../core/activity-analyzer.js';
+import { createSupabaseClient } from '../core/supabase-client.js';
 import {
   getDomainPrior,
   isSystemOrInternalUrl,
@@ -89,6 +97,103 @@ const sessionCacheStorage = {
 
 const pipeline = createClassifierPipeline({ storage: sessionCacheStorage });
 const leaderboardClient = createLeaderboardClient();
+const supabaseClient = createSupabaseClient({
+  getSession: async () => (await getAllState()).authSession,
+  setSession: async (session) => {
+    if (session) await saveAuthSession(session);
+    else await clearAuthSession();
+  }
+});
+
+async function syncPresenceAndRoomProgress(now = Date.now()) {
+  try {
+    const state = await getAllState();
+    const auth = state.authSession;
+    if (!auth?.access_token || !auth?.profile?.id) return;
+
+    const activeRoom = state.activeStudyRoom;
+    const progress = computeFocusProgress(state.session, now);
+    const presenceStatus = activeRoom?.id
+      ? 'in_room'
+      : progress.status === 'focusing' || progress.status === 'break'
+        ? 'focusing'
+        : 'online';
+
+    await supabaseClient.updatePresence({
+      userId: auth.profile.id,
+      status: presenceStatus,
+      focusStartedAt: state.session?.startedAt && isSessionActive(state.session, now)
+        ? new Date(state.session.startedAt).toISOString()
+        : null,
+      focusEndsAt: progress.endsAt ? new Date(progress.endsAt).toISOString() : null,
+      focusMode: progress.mode,
+      leaderboardDeviceId: state.leaderboardDevice?.deviceId || undefined
+    });
+
+    if (activeRoom?.id) {
+      await supabaseClient.syncRoomProgress({
+        roomId: activeRoom.id,
+        userId: auth.profile.id,
+        focusStatus: progress.status,
+        focusProgressPct: progress.progressPct
+      });
+    }
+  } catch {
+    // Presence sync is best-effort and never blocks local focus enforcement
+  }
+}
+
+async function ensurePresenceHeartbeatAlarm(enabled) {
+  if (!globalThis.chrome?.alarms) return;
+  if (enabled) {
+    await chrome.alarms.create(ALARMS.PRESENCE_HEARTBEAT, { periodInMinutes: 2 });
+  } else {
+    await chrome.alarms.clear(ALARMS.PRESENCE_HEARTBEAT);
+  }
+}
+
+async function autoLinkLeaderboardWithUsername(username) {
+  try {
+    const state = await getAllState();
+    const identity = await ensureLeaderboardDevice(state.leaderboardDevice);
+    if (state.leaderboard?.optedIn) {
+      if (String(state.leaderboard.handle || '').toLowerCase() !== String(username || '').toLowerCase()) {
+        await leaderboardClient.updateHandle(identity, username);
+        await saveLeaderboardState({
+          ...state.leaderboard,
+          optedIn: true,
+          handle: username,
+          lastSyncedAt: Date.now(),
+          lastSyncError: ''
+        });
+      }
+      return { linked: true, handle: username };
+    }
+    const res = await leaderboardClient.register(identity, username);
+    await saveLeaderboardState({
+      optedIn: true,
+      handle: res.handle || username,
+      historySynced: false,
+      lastSyncedAt: Date.now(),
+      lastSyncError: ''
+    });
+    await syncBackfillIfNeeded();
+    return { linked: true, handle: res.handle || username };
+  } catch {
+    // Never block account login/signup if leaderboard handle is already taken by another device
+    return { linked: false, handle: null };
+  }
+}
+
+function base64ToUint8Array(base64Str) {
+  const clean = String(base64Str || '').replace(/^data:[^;]+;base64,/, '');
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 const inFlightTabs = new Map();
 const lastEvaluatedKeyByTab = new Map();
 const pendingReevalTabs = new Set();
@@ -919,6 +1024,15 @@ async function buildUiPayload() {
     settings: state.settings,
     onboarding: state.onboarding,
     recentDecisions: state.recentDecisions,
+    auth: state.authSession?.profile
+      ? {
+          signedIn: true,
+          profile: state.authSession.profile,
+          contact: state.authSession.contact || null
+        }
+      : { signedIn: false, profile: null, contact: null },
+    activeStudyRoom: state.activeStudyRoom || null,
+    activityAnalysis: state.activityAnalysis || null,
     aiNano,
     now
   };
@@ -982,6 +1096,8 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     }
   } else if (alarm.name === ALARMS.LEADERBOARD_SYNC) {
     await flushLeaderboardQueue().catch(() => {});
+  } else if (alarm.name === ALARMS.PRESENCE_HEARTBEAT) {
+    await syncPresenceAndRoomProgress();
   }
 });
 
@@ -1215,6 +1331,7 @@ async function handleMessage(message) {
 
       // Evaluate active tab immediately; background tabs evaluate lazily on activation
       await evaluateAllOpenTabs();
+      syncPresenceAndRoomProgress(now).catch(() => {});
 
       return await buildUiPayload();
     }
@@ -1235,6 +1352,7 @@ async function handleMessage(message) {
       lastEvaluatedKeyByTab.clear();
 
       await evaluateAllOpenTabs();
+      syncPresenceAndRoomProgress(now).catch(() => {});
       return await buildUiPayload();
     }
 
@@ -1269,6 +1387,8 @@ async function handleMessage(message) {
           // Ignore network errors on stop
         }
       }
+
+      syncPresenceAndRoomProgress(now).catch(() => {});
 
       return await buildUiPayload();
     }
@@ -1714,6 +1834,413 @@ async function handleMessage(message) {
         cachedLocalState = { ...latestState, session: latestSession };
       }
       return { recorded: true };
+    }
+
+    // --- PHASE 2: Auth & Protected Contact ---
+    case 'AUTH_GET_STATE': {
+      const state = await getAllState();
+      if (!state.authSession?.access_token) {
+        return { signedIn: false, profile: null, contact: null, accessToken: null, activeStudyRoom: null };
+      }
+      const token = await supabaseClient.getValidAccessToken({ required: false });
+      if (!token) {
+        await ensurePresenceHeartbeatAlarm(false);
+        return { signedIn: false, profile: null, contact: null, accessToken: null, activeStudyRoom: null };
+      }
+      const latest = await getAllState();
+      return {
+        signedIn: true,
+        profile: latest.authSession?.profile || null,
+        contact: latest.authSession?.contact || null,
+        accessToken: token,
+        activeStudyRoom: latest.activeStudyRoom || null
+      };
+    }
+
+    case 'AUTH_SIGNUP': {
+      const username = String(payload.username || '').trim();
+      const password = String(payload.password || '');
+      let contactHandle = '';
+      let contactType = 'other';
+      if (String(payload.contactHandle || '').trim()) {
+        const check = validateContactHandle(payload.contactHandle);
+        if (!check.ok) throw new Error(check.error);
+        contactHandle = check.normalized;
+        contactType = check.type;
+      }
+      const session = await supabaseClient.signup({ username, password, contactHandle, contactType });
+      await ensurePresenceHeartbeatAlarm(true);
+      await autoLinkLeaderboardWithUsername(username);
+      await syncPresenceAndRoomProgress();
+      return {
+        signedIn: true,
+        profile: session.profile,
+        contact: session.contact,
+        accessToken: session.access_token
+      };
+    }
+
+    case 'AUTH_LOGIN': {
+      const username = String(payload.username || '').trim();
+      const password = String(payload.password || '');
+      const session = await supabaseClient.login({ username, password });
+      await ensurePresenceHeartbeatAlarm(true);
+      await autoLinkLeaderboardWithUsername(session.profile?.username || username);
+      await syncPresenceAndRoomProgress();
+      return {
+        signedIn: true,
+        profile: session.profile,
+        contact: session.contact,
+        accessToken: session.access_token
+      };
+    }
+
+    case 'AUTH_LOGOUT': {
+      const state = await getAllState();
+      if (state.authSession?.profile?.id) {
+        if (state.activeStudyRoom?.id) {
+          await supabaseClient.leaveStudyRoom(state.activeStudyRoom.id).catch(() => {});
+        }
+        await supabaseClient
+          .updatePresence({ userId: state.authSession.profile.id, status: 'offline' })
+          .catch(() => {});
+      }
+      await saveActiveStudyRoom(null);
+      await supabaseClient.logout();
+      await ensurePresenceHeartbeatAlarm(false);
+      return { signedIn: false, profile: null, contact: null, accessToken: null };
+    }
+
+    case 'AUTH_UPDATE_CONTACT': {
+      const state = await getAllState();
+      if (!state.authSession?.profile?.id) throw new Error('Please sign in first.');
+      const check = validateContactHandle(payload.contactHandle);
+      if (!check.ok) throw new Error(check.error);
+      const saved = await supabaseClient.upsertMyContact({
+        userId: state.authSession.profile.id,
+        contactHandle: check.normalized,
+        contactType: check.type
+      });
+      await saveAuthSession({
+        ...state.authSession,
+        contact: saved || { contact_handle: check.normalized, contact_type: check.type }
+      });
+      return { contact: saved, label: check.label };
+    }
+
+    // --- PHASE 2: Friends ---
+    case 'FRIENDS_LIST': {
+      const state = await getAllState();
+      const myId = state.authSession?.profile?.id;
+      if (!myId) throw new Error('Please sign in first.');
+      const rows = await supabaseClient.listFriendships(myId);
+      const friends = [];
+      const incoming = [];
+      const outgoing = [];
+      for (const row of rows) {
+        const isReq = row.requester_id === myId;
+        const peer = isReq ? row.addressee : row.requester;
+        if (!peer) continue;
+        const item = { friendshipId: row.id, peer, status: row.status, createdAt: row.created_at };
+        if (row.status === 'accepted') friends.push(item);
+        else if (row.status === 'pending' && !isReq) incoming.push(item);
+        else if (row.status === 'pending' && isReq) outgoing.push(item);
+      }
+      const order = { focusing: 0, in_room: 1, online: 2, offline: 3 };
+      friends.sort((a, b) => (order[a.peer.presence_status] ?? 4) - (order[b.peer.presence_status] ?? 4));
+      return { friends, incoming, outgoing };
+    }
+
+    case 'FRIENDS_SEARCH': {
+      const state = await getAllState();
+      const myId = state.authSession?.profile?.id;
+      if (!myId) throw new Error('Please sign in first.');
+      const rows = await supabaseClient.searchProfiles(payload.query);
+      return (Array.isArray(rows) ? rows : []).filter((p) => p.id !== myId);
+    }
+
+    case 'FRIENDS_REQUEST': {
+      const state = await getAllState();
+      const myId = state.authSession?.profile?.id;
+      if (!myId) throw new Error('Please sign in first.');
+      if (!payload.targetUserId) throw new Error('Target user is required.');
+      return await supabaseClient.sendFriendRequest(myId, payload.targetUserId);
+    }
+
+    case 'FRIENDS_RESPOND': {
+      const decision = payload.decision === 'accepted' ? 'accepted' : 'declined';
+      return await supabaseClient.respondFriendRequest(payload.friendshipId, decision);
+    }
+
+    case 'FRIENDS_REMOVE': {
+      await supabaseClient.deleteFriendship(payload.friendshipId);
+      return { ok: true };
+    }
+
+    // --- PHASE 2: Online Study Rooms ---
+    case 'STUDY_ROOM_CREATE': {
+      const room = await supabaseClient.createStudyRoom(
+        String(payload.topic || 'General Focus'),
+        payload.visibility === 'random' ? 'random' : 'friends'
+      );
+      await saveActiveStudyRoom(room);
+      await syncPresenceAndRoomProgress();
+      return await supabaseClient.getStudyRoomSnapshot(room.id);
+    }
+
+    case 'STUDY_ROOM_JOIN_CODE': {
+      const parsed = normalizeRoomCode(payload.roomCode);
+      if (!parsed.ok) throw new Error(parsed.error);
+      const room = await supabaseClient.joinStudyRoomByCode(parsed.roomCode);
+      await saveActiveStudyRoom(room);
+      await syncPresenceAndRoomProgress();
+      return await supabaseClient.getStudyRoomSnapshot(room.id);
+    }
+
+    case 'STUDY_ROOM_RANDOM_MATCH': {
+      const room = await supabaseClient.matchRandomStudyRoom(String(payload.topic || 'Any'));
+      await saveActiveStudyRoom(room);
+      await syncPresenceAndRoomProgress();
+      const snapshot = await supabaseClient.getStudyRoomSnapshot(room.id);
+      return { ...snapshot, matchedExisting: Boolean(room.matched_existing) };
+    }
+
+    case 'STUDY_ROOM_LEAVE': {
+      const state = await getAllState();
+      const roomId = payload.roomId || state.activeStudyRoom?.id;
+      if (roomId) {
+        await supabaseClient.leaveStudyRoom(roomId).catch(() => {});
+      }
+      await saveActiveStudyRoom(null);
+      await syncPresenceAndRoomProgress();
+      return { ok: true };
+    }
+
+    case 'STUDY_ROOM_SNAPSHOT': {
+      const state = await getAllState();
+      const roomId = payload.roomId || state.activeStudyRoom?.id;
+      if (!roomId) return null;
+      const snapshot = await supabaseClient.getStudyRoomSnapshot(roomId);
+      if (!snapshot?.room || snapshot.room.status !== 'open') {
+        await saveActiveStudyRoom(null);
+        return null;
+      }
+      await saveActiveStudyRoom(snapshot.room);
+      return snapshot;
+    }
+
+    case 'STUDY_ROOM_INVITE_FRIEND': {
+      const state = await getAllState();
+      const myId = state.authSession?.profile?.id;
+      const roomId = payload.roomId || state.activeStudyRoom?.id;
+      if (!myId || !roomId) throw new Error('Join or create a study room first.');
+      if (!payload.inviteeId) throw new Error('Choose a friend to invite.');
+      return await supabaseClient.inviteFriendToRoom({
+        roomId,
+        inviterId: myId,
+        inviteeId: payload.inviteeId
+      });
+    }
+
+    case 'STUDY_ROOM_LIST_INVITES': {
+      const state = await getAllState();
+      const myId = state.authSession?.profile?.id;
+      if (!myId) return [];
+      return await supabaseClient.listPendingRoomInvites(myId);
+    }
+
+    case 'STUDY_ROOM_RESPOND_INVITE': {
+      if (payload.decision === 'accepted') {
+        const room = await supabaseClient.acceptStudyRoomInvite(payload.inviteId);
+        await saveActiveStudyRoom(room);
+        await syncPresenceAndRoomProgress();
+        return await supabaseClient.getStudyRoomSnapshot(room.id);
+      }
+      await supabaseClient.declineStudyRoomInvite(payload.inviteId);
+      return { declined: true };
+    }
+
+    case 'STUDY_ROOM_CHEER': {
+      const state = await getAllState();
+      const roomId = payload.roomId || state.activeStudyRoom?.id;
+      if (!roomId) throw new Error('Not currently in a room.');
+      return await supabaseClient.cheerRoomMember(roomId, payload.targetUserId || null);
+    }
+
+    case 'STUDY_ROOM_UPLOAD_PROOF': {
+      const state = await getAllState();
+      const myId = state.authSession?.profile?.id;
+      const room = state.activeStudyRoom;
+      if (!myId || !room?.id || !room?.room_code) {
+        throw new Error('Join a study room before sharing Study-Proof.');
+      }
+      const bytes = base64ToUint8Array(payload.base64Data);
+      if (bytes.byteLength === 0 || bytes.byteLength > 2 * 1024 * 1024) {
+        throw new Error('Image must be 2 MB or smaller.');
+      }
+      const contentType = ['image/jpeg', 'image/png', 'image/webp'].includes(payload.contentType)
+        ? payload.contentType
+        : 'image/jpeg';
+      const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg';
+      const fileName = `proof_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
+      const upload = await supabaseClient.uploadStudyProof({
+        roomCode: room.room_code,
+        userId: myId,
+        fileName,
+        bytes,
+        contentType
+      });
+      const event = await supabaseClient.recordStudyProofEvent({
+        roomId: room.id,
+        userId: myId,
+        storagePath: upload.path,
+        caption: payload.caption || ''
+      });
+      const signedUrl = await supabaseClient.createSignedProofUrl(upload.path, 1800);
+      return { event, signedUrl };
+    }
+
+    case 'STUDY_ROOM_SYNC_PROGRESS': {
+      await syncPresenceAndRoomProgress();
+      return { ok: true };
+    }
+
+    case 'RTC_GET_ICE_CONFIG': {
+      try {
+        return await supabaseClient.getRtcIceConfig();
+      } catch {
+        return {
+          ok: true,
+          iceServers: [
+            {
+              urls: [
+                'stun:stun.l.google.com:19302',
+                'stun:stun1.l.google.com:19302',
+                'stun:stun.cloudflare.com:3478'
+              ]
+            }
+          ],
+          hasTurn: false
+        };
+      }
+    }
+
+    // --- PHASE 2: Offline Meetups ---
+    case 'OFFLINE_LIST': {
+      return await supabaseClient.listOfflineMeetups();
+    }
+
+    case 'OFFLINE_CREATE': {
+      const check = validateContactHandle(payload.contactHandle);
+      if (!check.ok) throw new Error(check.error);
+      const subject = String(payload.subject || '').trim();
+      const locationText = String(payload.locationText || '').trim();
+      if (subject.length < 2) throw new Error('Enter a study subject.');
+      if (locationText.length < 2) throw new Error('Enter a meeting location.');
+      const startMs = Date.parse(payload.startTime);
+      const endMs = Date.parse(payload.endTime);
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+        throw new Error('End time must be after start time.');
+      }
+      return await supabaseClient.createOfflineMeetup({
+        subject,
+        locationText,
+        startTime: new Date(startMs).toISOString(),
+        endTime: new Date(endMs).toISOString(),
+        maxSeats: Math.max(1, Math.min(10, Number(payload.maxSeats) || 2)),
+        visibility: payload.visibility === 'friends' ? 'friends' : 'public',
+        contactHandle: check.normalized,
+        contactType: check.type
+      });
+    }
+
+    case 'OFFLINE_CANCEL': {
+      await supabaseClient.cancelOfflineMeetup(payload.meetupId);
+      return { ok: true };
+    }
+
+    case 'OFFLINE_REQUEST': {
+      const check = validateContactHandle(payload.contactHandle);
+      if (!check.ok) throw new Error(check.error);
+      return await supabaseClient.requestOfflineMeetup({
+        meetupId: payload.meetupId,
+        contactHandle: check.normalized,
+        contactType: check.type
+      });
+    }
+
+    case 'OFFLINE_RESPOND_REQUEST': {
+      const decision = payload.decision === 'accepted' ? 'accepted' : 'declined';
+      return await supabaseClient.respondOfflineMeetupRequest(payload.requestId, decision);
+    }
+
+    // --- PHASE 2: On-Demand Chrome Activity Analysis ---
+    case 'RUN_ACTIVITY_ANALYSIS': {
+      const now = Date.now();
+      const windowDays = [7, 14, 30].includes(Number(payload.windowDays))
+        ? Number(payload.windowDays)
+        : 14;
+      const hasHistory = Boolean(
+        await chrome.permissions?.contains?.({ permissions: ['history'] })
+      );
+      if (!hasHistory || !chrome.history?.search) {
+        throw new Error('Chrome history permission is required to analyze your activity.');
+      }
+
+      const state = await getAllState();
+      const items = await chrome.history.search({
+        text: '',
+        startTime: now - windowDays * 24 * 60 * 60 * 1000,
+        maxResults: 3000
+      });
+
+      const visitsByUrl = {};
+      if (chrome.history?.getVisits) {
+        const topItems = [...items]
+          .sort((a, b) => (b.visitCount || 0) - (a.visitCount || 0))
+          .slice(0, 120);
+        await Promise.all(
+          topItems.map(async (item) => {
+            if (!item?.url) return;
+            try {
+              const visits = await chrome.history.getVisits({ url: item.url });
+              if (Array.isArray(visits) && visits.length > 0) {
+                visitsByUrl[item.url] = visits;
+              }
+            } catch {
+              // Ignore per-URL visit lookup failure
+            }
+          })
+        );
+      }
+
+      const { anonymizedPayload, localMetrics } = aggregateChromeActivity(items, visitsByUrl, {
+        windowDays,
+        now,
+        alwaysAllowDomains: state.settings.alwaysAllowDomains,
+        alwaysBlockDomains: state.settings.alwaysBlockDomains
+      });
+
+      let result;
+      try {
+        result = await supabaseClient.runActivityAnalysis(anonymizedPayload);
+      } catch {
+        result = {
+          ok: true,
+          source: 'local-fallback',
+          model: null,
+          analysis: buildFallbackActivityAnalysis(anonymizedPayload)
+        };
+      }
+
+      const record = {
+        ...result,
+        localMetrics,
+        hourlyProfile: anonymizedPayload.hourlyProfile,
+        alreadyBlockedDomains: anonymizedPayload.alreadyBlockedDomains
+      };
+      await saveActivityAnalysis(record);
+      return record;
     }
 
     default:
